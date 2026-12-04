@@ -20,7 +20,7 @@ import textwrap
 
 # Project name
 # TODO: Update with the official name of your project (e.g., "LXD documentation")
-project = "Charmed MLflow"
+project = "Charmed MLflow documentation"
 
 # Author name; used in the default copyright statement in the page footer
 author = "Canonical Ltd."
@@ -29,14 +29,14 @@ author = "Canonical Ltd."
 copyright = f"{datetime.date.today().year}"
 
 # String appended to the title of individual HTML pages
-html_title = project + " documentation"
+html_title = project
 
 # Documentation website URL
 ogp_site_url = os.environ.get("READTHEDOCS_CANONICAL_URL", "/")
 
 # Preview name of the documentation website
 # TODO: To use a different name for the project in previews, update the next line.
-ogp_site_name = project
+ogp_site_name = "Charmed MLflow"
 
 # Preview image URL
 # TODO: To customise the preview image, update the next line.
@@ -51,8 +51,8 @@ html_theme = "ulwazi"
 
 # Dictionary of values to pass into every page's template.
 html_context = {
-    # Product page URL; can be different from product docs URL
-    "product_page": "canonical.com/mlops/mlflow",
+    # Leave empty so the project-name link points to the documentation home page.
+    "product_page": "",
     # Docs location in the repo; used in links for viewing the source files
     "repo_folder": "/docs/",
     # Community links for the 'Resources' dropdown menu.
@@ -68,7 +68,7 @@ html_context = {
     # TODO: If your project falls under a different product page, update the title, URL,
     #       and logo if necessary.
     "logo_title": "Charmed MLflow",
-    "logo_link_URL": "https://canonical.com",
+    "logo_link_URL": "https://canonical.com/mlops/mlflow",
     "logo_img_URL": "https://assets.ubuntu.com/v1/82818827-CoF_white.svg",
     # License information to be rendered in the footer
     "author": author,
