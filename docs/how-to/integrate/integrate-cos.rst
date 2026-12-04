@@ -90,11 +90,11 @@ Integrating with an offer consumes it automatically. Connect the collector to th
     juju integrate -m mlflow opentelemetry-collector-k8s:grafana-dashboards-provider admin/cos.grafana-dashboards
     juju integrate -m mlflow opentelemetry-collector-k8s:send-loki-logs admin/cos.loki-logging
 
-The collector uses these endpoints to send metrics, dashboards and logs to COS:
+The collector uses these `endpoints <https://charmhub.io/opentelemetry-collector-k8s/integrations>`_ to send metrics, dashboards and logs to COS:
 
-* `send-remote-write <https://charmhub.io/opentelemetry-collector-k8s/integrations#send-remote-write>`_
-* `grafana-dashboards-provider <https://charmhub.io/opentelemetry-collector-k8s/integrations#grafana-dashboards-provider>`_
-* `send-loki-logs <https://charmhub.io/opentelemetry-collector-k8s/integrations#send-loki-logs>`_
+* ``send-remote-write``
+* ``grafana-dashboards-provider``
+* ``send-loki-logs``
 
 Integrate MLflow with the collector
 -----------------------------------

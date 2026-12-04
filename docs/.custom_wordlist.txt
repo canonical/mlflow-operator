@@ -80,3 +80,7 @@ xetex
 xindy
 xml
 yq
+eksctl
+ELB
+IaC
+VPC
