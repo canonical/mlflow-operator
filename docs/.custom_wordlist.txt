@@ -80,3 +80,5 @@ xetex
 xindy
 xml
 yq
+preconfigured
+hostnames
