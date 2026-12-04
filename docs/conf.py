@@ -236,7 +236,7 @@ rst_epilog = """
 # Project slug
 # TODO: Set to your project slug. If your docs were hosted at
 # https://canonical.com/juju/docs/ops, you'd set this to "juju/docs/ops".
-slug = "mlops/mlflow/docs"
+slug = "charmed-mlflow"
 
 # Apply modern PDF styling and configuration
 set_modern_pdf_config = True
