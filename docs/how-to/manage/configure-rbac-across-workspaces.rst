@@ -1,13 +1,13 @@
 .. _configure_rbac_across_workspaces:
 
-Configure RBAC Across MLflow Workspaces in Charmed MLflow 3 (Experimental)
-==========================================================================
+Configure RBAC Across MLflow Workspaces in Charmed MLflow 3
+===========================================================
 
-This guide applies to the newer, experimental Charmed MLflow 3 integrated with the Canonical Identity Platform, and describes how to configure user grants across MLflow workspaces and to control UI, external programmatic and in-cluster programmatic access to MLflow.
+This guide applies to Charmed MLflow 3 integrated with the Canonical Identity Platform, and describes how to configure user grants across MLflow workspaces and to control UI, external programmatic and in-cluster programmatic access to MLflow.
 
 .. note::
 
-    See :ref:`Deploy Charmed MLflow 3 with Terraform (Experimental) <deploy_mlflow_3_with_terraform>` for installing Charmed MLflow 3.
+    See :ref:`Get started with Charmed MLflow <tutorial_get_started>` for installing Charmed MLflow 3.
 
 .. note::
 
