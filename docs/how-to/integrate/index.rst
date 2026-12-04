@@ -7,5 +7,3 @@ The following guides cover processes to integrate Charmed MLflow with external t
    :maxdepth: 1
 
    integrate-cos
-   integrate-ml-ckf-ck8s
-   integrate-notebook

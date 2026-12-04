@@ -4,6 +4,10 @@ Deploy Charmed MLflow and Kubeflow to EKS
 This guide shows how to deploy Charmed MLflow alongside Kubeflow on `AWS Elastic Kubernetes Service <https://aws.amazon.com/eks/>`_ (EKS). 
 In this guide, you will create an AWS EKS cluster, connect `Juju <https://juju.is/>`_ to it, deploy the MLflow and Kubeflow bundles, and relate them to each other.
 
+.. warning::
+
+   This guide deploys an **older** version of Charmed Kubeflow and MLflow, as integration between Charmed Kubeflow and Charmed MLflow 3 hasn't been implemented yet.
+
 Requirements
 -------------
 

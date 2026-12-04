@@ -1,125 +1,138 @@
 Integrate with COS
 ===================
 
-This guide shows how to integrate Charmed MLflow with the `Canonical Observability Stack (COS) <https://charmhub.io/topics/canonical-observability-stack>`_.
+This guide shows how to integrate Charmed MLflow with the `Canonical Observability Stack (COS) <https://charmhub.io/topics/canonical-observability-stack>`_ Lite.
+
+Metrics, logs and dashboards are collected from the MLflow charms by the
+`OpenTelemetry Collector <https://charmhub.io/opentelemetry-collector-k8s>`_ charm deployed in the ``mlflow`` model,
+which forwards them to COS Lite through cross-model offers.
 
 Requirements
 -------------
 
-#. You have deployed the COS stack in the ``cos`` model. For steps on how to do this, see the `MicroK8s tutorial <https://charmhub.io/topics/canonical-observability-stack/tutorials/install-microk8s>`_.
-#. You have deployed the MLflow bundle in the ``kubeflow`` model. For steps on how to do this, see :ref:`tutorial_get_started`.
+#. You have a Charmed MLflow cluster deployed **without COS**, that is, MLflow with the Istio ambient mesh and the Canonical Identity Platform. If you deployed it with the ``mlflow-ambient-iam-cos`` Terraform solution, this means you applied it with ``-var enable_cos=false``. In this case, neither COS nor the OpenTelemetry Collector is deployed. The cluster consists of the following Juju models:
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Model
+        - Contents
+      * - ``mlflow``
+        - ``mlflow-server``, PostgreSQL, S3 integrator, Istio ambient gateways and ``istio-beacon-k8s``, IAM auth charms
+      * - ``istio-system``
+        - ``istio-k8s`` (Istio ambient control plane)
+      * - ``iam``
+        - Hydra, Kratos, Identity Platform Login UI
+      * - ``iam-core``
+        - Traefik, PostgreSQL, ``self-signed-certificates`` for the Identity Platform
+
+#. You have deployed COS Lite in a ``cos`` model on the same Kubernetes cluster. For steps on how to do this, see the `COS Lite on Canonical Kubernetes tutorial <https://documentation.ubuntu.com/observability/latest/tutorial/cos-lite-canonical-k8s-sandbox/>`_.
+#. You have the ``juju`` CLI client authenticated against the controller hosting these models.
 
 .. note::
-    As per COS best practices, this guide assumes that COS and MLflow are deployed each using their own controllers. 
-    This means that after the deployment, there is a ``kubeflow`` and a ``cos`` model associated with ``kf-controller`` and ``cos-controller`` controllers, respectively. 
-    These are the default names for the controllers. Users can set any other name during the controller bootstrapping.
+    This guide assumes that all models live in the same controller. If COS is in a different controller, prefix the
+    offer URLs with the controller name, for example ``cos-controller:admin/cos.loki-logging``.
 
-Deploy Grafana agent
+.. note::
+    If you deploy the ``mlflow-ambient-iam-cos`` Terraform solution with its default ``enable_cos=true``, it deploys COS Lite
+    and performs all the integrations described below for you.
+
+Check the COS offers
 --------------------
 
-Deploy the `Grafana agent <https://charmhub.io/grafana-agent-k8s>`_ to your ``kubeflow`` model alongside the MLflow bundle. Run the following command:
+Your COS Lite deployment must expose the offers consumed by MLflow. Verify that they exist:
 
 .. code-block:: bash
 
-    juju deploy -m kubeflow grafana-agent-k8s --channel=stable --trust
+    juju offers -m cos
 
-Make offers from COS
---------------------
+You should see the following offers:
 
-You can make `offers <https://documentation.ubuntu.com/juju/3.6/reference/offer/>`_ for Prometheus, Grafana and Loki from COS as follows:
+* ``grafana-dashboards`` (``grafana:grafana-dashboard``)
+* ``loki-logging`` (``loki:logging``)
+* ``prometheus-receive-remote-write`` (``prometheus:receive-remote-write``)
 
-.. code-block:: bash
-
-    juju offer -c cos-controller cos.prometheus:receive-remote-write prometheus-receive-remote-write
-    juju offer -c cos-controller cos.grafana:grafana-dashboard grafana-dashboards
-    juju offer -c cos-controller cos.loki:logging loki-logging
-
-.. note:: If you've deployed COS with `offers` overlay, making offers is not necessary, since they already exist.
-
-Consume offers in Kubeflow
---------------------------
-
-Within the ```kubeflow``` model, you can consume COS offers for Prometheus, Grafana and Loki as follows:
+If any of them is missing, create it as follows:
 
 .. code-block:: bash
 
-    juju consume -m kf-controller:kubeflow cos-controller:cos.prometheus-receive-remote-write
-    juju consume -m kf-controller:kubeflow cos-controller:cos.grafana-dashboards
-    juju consume -m kf-controller:kubeflow cos-controller:cos.loki-logging
+    juju offer cos.grafana:grafana-dashboard grafana-dashboards
+    juju offer cos.loki:logging loki-logging
+    juju offer cos.prometheus:receive-remote-write prometheus-receive-remote-write
 
-Connect Grafana agent to endpoints
+Deploy the OpenTelemetry Collector
 ----------------------------------
 
-The Grafana agent can provide metrics, alerts, dashboards and logs to COS via these three relation endpoints:
-
-* `send-remote-write <https://charmhub.io/grafana-agent-k8s/integrations#send-remote-write>`_
-* `grafana-dashboards-provider <https://charmhub.io/grafana-agent-k8s/integrations#grafana-dashboards-provider>`_
-* `logging-provider <https://charmhub.io/grafana-agent-k8s/integrations#logging-provider>`_
-
-You can tell the Grafana agent to provide those by consuming those offers as follows:
+Deploy the ``opentelemetry-collector-k8s`` charm in the ``mlflow`` model:
 
 .. code-block:: bash
 
-    juju integrate -m kf-controller:kubeflow grafana-agent-k8s:send-remote-write prometheus-receive-remote-write
-    juju integrate -m kf-controller:kubeflow grafana-agent-k8s:grafana-dashboards-provider grafana-dashboards
-    juju integrate -m kf-controller:kubeflow grafana-agent-k8s:logging-consumer loki-logging
+    juju deploy -m mlflow opentelemetry-collector-k8s --channel 2/stable --trust
 
-Verify the relations for all offers are in place:
+Join the Istio service mesh
+---------------------------
 
-.. code-block:: bash
-
-    juju status -m cos-controller:cos grafana-agent-k8s --relations
-
-Integrate with Prometheus
--------------------------
-
-You can provide charms metrics to Prometheus in COS by linking the MLflow charms to the `metrics-endpoint` as follows:
+In the ambient cluster, charms in the ``mlflow`` model are part of the service mesh managed by ``istio-beacon-k8s``.
+Add the collector to the mesh so that it can scrape the MLflow charms and communicate with them:
 
 .. code-block:: bash
 
-    juju integrate minio:metrics-endpoint grafana-agent-k8s:metrics-endpoint
-    juju integrate mlflow-mysql:metrics-endpoint grafana-agent-k8s:metrics-endpoint
-    juju integrate mlflow-server:metrics-endpoint grafana-agent-k8s:metrics-endpoint
+    juju integrate -m mlflow opentelemetry-collector-k8s:service-mesh istio-beacon-k8s:service-mesh
 
-Integrate with Grafana
-------------------------
-You can link MLflow charms to the Grafana agent via the ``grafana-dashboards-consumer`` endpoint in COS as follows:
+Consume the COS offers
+----------------------
 
-.. code-block:: bash
-
-    juju integrate minio:grafana-dashboard grafana-agent-k8s:grafana-dashboards-consumer
-    juju integrate mlflow-mysql:grafana-dashboard grafana-agent-k8s:grafana-dashboards-consumer
-    juju integrate mlflow-server:grafana-dashboard grafana-agent-k8s:grafana-dashboards-consumer
-
-Integrate with Loki
--------------------
-You can provide charm logs to Loki in COS by integrating the MLflow charms with ``loki-logging`` endpoint and Grafana agent as follows:
+Integrating with an offer consumes it automatically. Connect the collector to the three COS offers:
 
 .. code-block:: bash
 
-    juju integrate mlflow-mysql:logging grafana-agent-k8s:logging-provider
-    juju integrate mlflow-server:logging grafana-agent-k8s:logging-provider
+    juju integrate -m mlflow opentelemetry-collector-k8s:send-remote-write admin/cos.prometheus-receive-remote-write
+    juju integrate -m mlflow opentelemetry-collector-k8s:grafana-dashboards-provider admin/cos.grafana-dashboards
+    juju integrate -m mlflow opentelemetry-collector-k8s:send-loki-logs admin/cos.loki-logging
+
+The collector uses these endpoints to send metrics, dashboards and logs to COS:
+
+* `send-remote-write <https://charmhub.io/opentelemetry-collector-k8s/integrations#send-remote-write>`_
+* `grafana-dashboards-provider <https://charmhub.io/opentelemetry-collector-k8s/integrations#grafana-dashboards-provider>`_
+* `send-loki-logs <https://charmhub.io/opentelemetry-collector-k8s/integrations#send-loki-logs>`_
+
+Integrate MLflow with the collector
+-----------------------------------
+
+Connect ``mlflow-server`` to the collector to provide metrics, dashboards and logs:
+
+.. code-block:: bash
+
+    juju integrate -m mlflow mlflow-server:metrics-endpoint opentelemetry-collector-k8s:metrics-endpoint
+    juju integrate -m mlflow mlflow-server:grafana-dashboard opentelemetry-collector-k8s:grafana-dashboards-consumer
+    juju integrate -m mlflow mlflow-server:logging opentelemetry-collector-k8s:receive-loki-logs
+
+Verify the integrations
+-----------------------
+
+Check that all relations are in place and that the applications are ``active``:
+
+.. code-block:: bash
+
+    juju status -m mlflow opentelemetry-collector-k8s mlflow-server --relations
 
 Obtain the Grafana dashboard admin password
 -------------------------------------------
 
-Switch the model to ``cos`` and retrieve the Grafana dashboard admin password. 
-Execute the following commands:
+Retrieve the Grafana admin password from the ``cos`` model:
 
 .. code-block:: bash
 
-    juju switch cos
-    juju run-action grafana/0 get-admin-password --wait
+    juju run -m cos grafana/leader get-admin-password
 
 Obtain the Grafana dashboard URL
 --------------------------------
 
-To access the Grafana dashboard, you need the URL. 
-Run the following command to get the URLs for COS endpoints:
+To access Grafana, you need its URL. Run the following command to get the URLs of the COS endpoints:
 
 .. code-block:: bash
 
-    juju show-unit catalogue/0 | grep url
+    juju show-unit -m cos catalogue/0 | grep url
 
 You will see a list of endpoints similar to the following:
 
@@ -140,4 +153,4 @@ Login to Grafana with the password obtained from the previous section. The usern
 Access the dashboard in the UI
 ------------------------------
 
-See the available dashboards by clicking on Dashboards in the sidebar menu. When accessing the dashboard for the first time, choose some reasonable time range from the top right dropdown.
+See the available dashboards by clicking on Dashboards in the sidebar menu.
