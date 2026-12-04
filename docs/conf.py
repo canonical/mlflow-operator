@@ -1,6 +1,5 @@
 import datetime
 import os
-import yaml
 import textwrap
 
 # Configuration for the Sphinx documentation builder.
@@ -21,19 +20,19 @@ import textwrap
 
 # Project name
 # TODO: Update with the official name of your project (e.g., "LXD documentation")
-project = 'Charmed MLflow'
+project = "Charmed MLflow"
 
 # Author name; used in the default copyright statement in the page footer
-author = 'Canonical Ltd.'
+author = "Canonical Ltd."
 
 # The year in the copyright statement
 copyright = f"{datetime.date.today().year}"
 
 # String appended to the title of individual HTML pages
-html_title = project
+html_title = project + " documentation"
 
 # Documentation website URL
-ogp_site_url = os.environ.get("READTHEDOCS_CANONICAL_URL", "https://documentation.ubuntu.com/charmed-mlflow/")
+ogp_site_url = os.environ.get("READTHEDOCS_CANONICAL_URL", "/")
 
 # Preview name of the documentation website
 # TODO: To use a different name for the project in previews, update the next line.
@@ -41,7 +40,7 @@ ogp_site_name = project
 
 # Preview image URL
 # TODO: To customise the preview image, update the next line.
-ogp_image = 'https://assets.ubuntu.com/v1/253da317-image-document-ubuntudocs.svg'
+ogp_image = "https://assets.ubuntu.com/v1/cc828679-docs_illustration.svg"
 
 # Product favicon; shown in bookmarks, browser tabs, etc.
 # TODO: To customise the favicon, uncomment and update the next line.
@@ -51,25 +50,44 @@ ogp_image = 'https://assets.ubuntu.com/v1/253da317-image-document-ubuntudocs.svg
 html_theme = "ulwazi"
 
 # Dictionary of values to pass into every page's template.
-html_context = {   'discourse': 'https://discourse.ubuntu.com',
-    'mattermost': 'https://chat.canonical.com/canonical/channels/documentation',
-    'matrix': 'https://matrix.to/#/#charmhub-mlops-kubeflow:ubuntu.com',
-    'github_url': 'https://github.com/canonical/mlflow-operator',
-    'feedback': True,
-    'logo_title': 'Charmed MLflow',
-    'logo_link_URL': 'https://documentation.ubuntu.com',
-    'logo_img_URL': 'https://assets.ubuntu.com/v1/82818827-CoF_white.svg',
-    'author': author,
-    'license': {   'name': 'CC-BY-SA-4.0',
-                   'url': 'https://creativecommons.org/licenses/by-sa/4.0/'},
-    'repo_folder': '/docs/'}
+html_context = {
+    # Product page URL; can be different from product docs URL
+    "product_page": "canonical.com/mlops/mlflow",
+    # Docs location in the repo; used in links for viewing the source files
+    "repo_folder": "/docs/",
+    # Community links for the 'Resources' dropdown menu.
+    # TODO: Add community links; empty values hide individual links.
+    "discourse": "",
+    "mattermost": "",
+    "matrix": "https://matrix.to/#/#charmhub-mlops-kubeflow:ubuntu.com",
+    "github_url": "https://github.com/canonical/mlflow-operator",
+    # Feedback and edit/view links require a valid `github_url`.
+    # TODO: Set to False to hide feedback and page controls.
+    "feedback": True,
+    # Brand configuration for the leftmost entry in the banner
+    # TODO: If your project falls under a different product page, update the title, URL,
+    #       and logo if necessary.
+    "logo_title": "Charmed MLflow",
+    "logo_link_URL": "https://canonical.com",
+    "logo_img_URL": "https://assets.ubuntu.com/v1/82818827-CoF_white.svg",
+    # License information to be rendered in the footer
+    "author": author,
+    "license": {
+        # TODO: Specify your project's license.
+        # For the name, we recommend using the standard shorthand identifier from
+        # https://spdx.org/licenses
+        "name": "Apache-2.0",
+        # TODO: Link directly to your project's license statement.
+        "url": "https://github.com/canonical/mlflow-operator/blob/main/LICENSE",
+    },
+}
 
 #######################
 # Sitemap configuration: https://sphinx-sitemap.readthedocs.io/
 #######################
 
 # Use RTD canonical URL to ensure duplicate pages have a specific canonical URL
-html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "https://documentation.ubuntu.com/charmed-mlflow/")
+html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "/")
 
 # sphinx-sitemap uses html_baseurl to generate the full URL for each page:
 sitemap_url_scheme = "{link}"
@@ -90,8 +108,7 @@ sitemap_excludes = [
 # Template and asset locations #
 ################################
 
-html_static_path = ["_static"]
-templates_path = ["_templates"]
+# html_static_path = ["_static"]
 
 #############
 # Redirects #
@@ -119,7 +136,10 @@ rediraffe_dir_only = True
 # <first sentence of home page>".
 llms_txt_description = textwrap.dedent(
     """\
-    This is the documentation for Charmed MLflow.
+    This is the documentation for Charmed MLflow, which is MLflow packaged as Juju
+    charms and published by Canonical. The documentation covers Charmed MLflow 2 and,
+    as experimental pages, Charmed MLflow 3. Check which version a page is about
+    before combining steps from two pages.
     """
 )
 
@@ -139,20 +159,24 @@ if os.environ.get("READTHEDOCS"):
 
 # A regex list of URLs that are ignored by 'make linkcheck'
 linkcheck_ignore = [
-    'http://127.0.0.1:8000',
-    'https://github.com',
-    'https://matrix\\.to/.*',
-    'https://example.com',
-    'https://.*\\.sourceforge\\.(net|io)/.*',
-    'https://matrix.to/#/#charmhub-mlops-kubeflow:ubuntu.com',
-    'https://snapcraft.io/yq',
-    'https://snapcraft.io/rclone',
-    'https://ubuntu.com/kubernetes/charmed-k8s/docs',
-    'https://microk8s.io/docs/addons',
+    "http://127.0.0.1:8000",
+    "https://github.com/canonical/ACME/*",
+    "https://snapcraft.io/yq",
+    "https://snapcraft.io/rclone",
+    "https://ubuntu.com/kubernetes/charmed-k8s/docs",
+    "https://microk8s.io/docs/addons",
+    "https://github.com",
+    r"https://matrix\.to/.*",
+    "https://example.com",
+    # SourceForge domains often block linkcheck
+    r"https://.*\.sourceforge\.(net|io)/.*"
 ]
 
-# A regex list of URLs where anchors are ignored by 'make linkcheck'
-linkcheck_anchors_ignore_for_url = [r"https://github\.com/.*"]
+# A regex list of URLs where anchors are ignored by 'make linkcheck
+linkcheck_anchors_ignore_for_url = [
+    r"https://github\.com/.*",
+    r"https://charmhub\.io/grafana-agent-k8s/integrations*"
+]
 
 # How long the link checker will wait for a response for each request
 # TODO: Decrease to improve run time or increase if links frequently time out.
@@ -212,7 +236,7 @@ rst_epilog = """
 # Project slug
 # TODO: Set to your project slug. If your docs were hosted at
 # https://canonical.com/juju/docs/ops, you'd set this to "juju/docs/ops".
-slug = 'charmed-mlflow'
+slug = "mlops/mlflow/docs"
 
 # Apply modern PDF styling and configuration
 set_modern_pdf_config = True
@@ -244,8 +268,3 @@ rst_prolog = """
 # intersphinx_mapping = {
 #     "snap": ("https://snapcraft.io/docs/", None),
 # }
-
-# Workaround for substitutions.yaml
-if os.path.exists("./reuse/substitutions.yaml"):
-    with open("./reuse/substitutions.yaml", "r") as fd:
-        myst_substitutions = yaml.safe_load(fd.read())

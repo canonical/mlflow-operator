@@ -19,6 +19,7 @@ sphinx-youtube-links~=0.1
 # Other dependencies
 packaging~=26.3
 sphinxcontrib-svg2pdfconverter[CairoSVG]~=2.1
+sphinx-last-updated-by-git
 sphinx-sitemap~=2.9
 sphinx-llm~=1.1
 sphinx-modern-pdf-style~=0.1
