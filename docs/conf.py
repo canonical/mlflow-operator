@@ -210,6 +210,7 @@ linkcheck_ignore = [
 linkcheck_anchors_ignore_for_url = [
     r"https://github\.com/.*",
     r"https://charmhub\.io/grafana-agent-k8s/integrations*",
+    r"https://app\.element\.io/.*",
 ]
 
 # How long the link checker will wait for a response for each request
