@@ -51,36 +51,75 @@ html_theme = "ulwazi"
 
 # Dictionary of values to pass into every page's template.
 html_context = {
-    # Leave empty so the project-name link points to the documentation home page.
-    "product_page": "",
-    # Docs location in the repo; used in links for viewing the source files
-    "repo_folder": "/docs/",
-    # Community links for the 'Resources' dropdown menu.
-    # TODO: Add community links; empty values hide individual links.
-    "discourse": "",
-    "mattermost": "",
+    # Product page URL; can be different from product docs URL
+    #
+    # TODO: Change to your product website URL,
+    #       dropping the 'https://' prefix, e.g. 'ubuntu.com/lxd'.
+    #
+    # TODO: If there's no such website,
+    #       remove the {{ product_page }} link from the page header template
+    #       (usually .sphinx/_templates/header.html; also, see README.rst).
+    "product_page": "documentation.ubuntu.com",
+    # Product tag image; the orange part of your logo, shown in the page header
+    #
+    # TODO: To add a tag image, uncomment and update as needed.
+    # 'product_tag': '_static/tag.png',
+    # Your Discourse instance URL
+    #
+    # TODO: Change to your Discourse instance URL or leave empty.
+    #
+    # NOTE: If set, adding ':discourse: 123' to an .rst file
+    #       will add a link to Discourse topic 123 at the bottom of the page.
+    "discourse": "https://discourse.ubuntu.com",
+    # Your Mattermost channel URL
+    #
+    # TODO: Change to your Mattermost channel URL or leave empty.
+    "mattermost": "https://chat.canonical.com/canonical/channels/documentation",
+    # Your Matrix channel URL
+    #
+    # TODO: Change to your Matrix channel URL or leave empty.
     "matrix": "https://matrix.to/#/#charmhub-mlops-kubeflow:ubuntu.com",
+    # Your documentation GitHub repository URL
+    #
+    # TODO: Change to your documentation GitHub repository URL or leave empty.
+    #
+    # NOTE: If set, links for viewing the documentation source files
+    #       and creating GitHub issues are added at the bottom of each page.
     "github_url": "https://github.com/canonical/mlflow-operator",
-    # Feedback and edit/view links require a valid `github_url`.
-    # TODO: Set to False to hide feedback and page controls.
-    "feedback": True,
-    # Brand configuration for the leftmost entry in the banner
-    # TODO: If your project falls under a different product page, update the title, URL,
-    #       and logo if necessary.
-    "logo_title": "Charmed MLflow",
-    "logo_link_URL": "https://canonical.com/mlops/mlflow",
-    "logo_img_URL": "https://assets.ubuntu.com/v1/82818827-CoF_white.svg",
-    # License information to be rendered in the footer
-    "author": author,
-    "license": {
-        # TODO: Specify your project's license.
-        # For the name, we recommend using the standard shorthand identifier from
-        # https://spdx.org/licenses
-        "name": "Apache-2.0",
-        # TODO: Link directly to your project's license statement.
-        "url": "https://github.com/canonical/mlflow-operator/blob/main/LICENSE",
-    },
+    # Docs branch in the repo; used in links for viewing the source files
+    #
+    # TODO: To customise the branch, uncomment and update as needed.
+    "repo_default_branch": "main",
+    # Docs location in the repo; used in links for viewing the source files
+    #
+    # TODO: To customise the directory, uncomment and update as needed.
+    "repo_folder": "/docs/",
+    # TODO: To enable or disable the Previous / Next buttons at the bottom of pages
+    # Valid options: none, prev, next, both
+    # "sequential_nav": "both",
+    # TODO: To enable listing contributors on individual pages, set to True
+    "display_contributors": False,
+    # Required for feedback button
+    "github_issues": "enabled",
 }
+
+# TODO: To enable the edit button on pages, uncomment and change the link to a
+# public repository on GitHub or Launchpad. Any of the following link domains
+# are accepted:
+# - https://github.com/example-org/example"
+# - https://launchpad.net/example
+# - https://git.launchpad.net/example
+#
+html_theme_options = {
+    "source_edit_link": "https://github.com/canonical/mlflow-operator",
+}
+
+# Project slug; see https://meta.discourse.org/t/what-is-category-slug/87897
+#
+# TODO: If your documentation is hosted on https://docs.ubuntu.com/,
+#       uncomment and update as needed.
+
+slug = "charmed-mlflow"
 
 #######################
 # Sitemap configuration: https://sphinx-sitemap.readthedocs.io/
@@ -89,7 +128,10 @@ html_context = {
 # Use RTD canonical URL to ensure duplicate pages have a specific canonical URL
 html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "/")
 
-# sphinx-sitemap uses html_baseurl to generate the full URL for each page:
+html_baseurl = "https://documentation.ubuntu.com/charmed-mlflow/"
+
+# URL scheme.
+
 sitemap_url_scheme = "{link}"
 
 # Include `lastmod` dates in the sitemap:
@@ -122,8 +164,11 @@ sitemap_excludes = [
 
 rediraffe_redirects = "redirects.txt"
 
-# Strips '/index.html' from destination URLs when building with 'dirhtml'
-rediraffe_dir_only = True
+redirects = {
+    "how-to/deploy/deploy-mlflow-3-with-terraform": "index.html",
+    "how-to/integrate/integrate-ml-ckf-ck8s": "index.html",
+    "how-to/integrate/integrate-notebook": "index.html",
+}
 
 
 ############################
@@ -165,17 +210,15 @@ linkcheck_ignore = [
     "https://snapcraft.io/rclone",
     "https://ubuntu.com/kubernetes/charmed-k8s/docs",
     "https://microk8s.io/docs/addons",
-    "https://github.com",
-    r"https://matrix\.to/.*",
-    "https://example.com",
-    # SourceForge domains often block linkcheck
-    r"https://.*\.sourceforge\.(net|io)/.*"
 ]
+
+
+# A regex list of URLs where anchors are ignored by 'make linkcheck'
 
 # A regex list of URLs where anchors are ignored by 'make linkcheck
 linkcheck_anchors_ignore_for_url = [
     r"https://github\.com/.*",
-    r"https://charmhub\.io/grafana-agent-k8s/integrations*"
+    r"https://charmhub\.io/grafana-agent-k8s/integrations*",
 ]
 
 # How long the link checker will wait for a response for each request
@@ -222,10 +265,9 @@ html_css_files = [
     "https://assets.ubuntu.com/v1/d86746ef-cookie_banner.css",
 ]
 
-# Adds custom JavaScript files, located remotely or in 'html_static_path'.
-html_js_files = [
-    "https://assets.ubuntu.com/v1/287a5e8f-bundle.js",
-]
+# Adds custom JavaScript files, located under 'html_static_path'
+
+html_js_files = ["js/bundle.js"]
 
 # Appends extra markup to the end of every document written in reST
 rst_epilog = """
@@ -263,8 +305,22 @@ rst_prolog = """
     :class: vale-ignore
 """
 
-# Configuration for Intersphinx projects
-#
-# intersphinx_mapping = {
-#     "snap": ("https://snapcraft.io/docs/", None),
-# }
+# Workaround for https://github.com/canonical/canonical-sphinx/issues/34
+
+if "discourse_prefix" not in html_context and "discourse" in html_context:
+    html_context["discourse_prefix"] = html_context["discourse"] + "/t/"
+
+# Workaround for substitutions.yaml
+
+if os.path.exists("./reuse/substitutions.yaml"):
+    with open("./reuse/substitutions.yaml", "r") as fd:
+        myst_substitutions = yaml.safe_load(fd.read())
+
+# Add configuration for intersphinx mapping
+
+intersphinx_mapping = {
+    "starter-pack": (
+        "https://canonical-example-product-documentation.readthedocs-hosted.com/en/latest",
+        None,
+    )
+}
