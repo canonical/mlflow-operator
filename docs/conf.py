@@ -164,12 +164,6 @@ sitemap_excludes = [
 
 rediraffe_redirects = "redirects.txt"
 
-redirects = {
-    "how-to/deploy/deploy-mlflow-3-with-terraform": "index.html",
-    "how-to/integrate/integrate-ml-ckf-ck8s": "index.html",
-    "how-to/integrate/integrate-notebook": "index.html",
-}
-
 
 ############################
 # sphinx-llm configuration #
