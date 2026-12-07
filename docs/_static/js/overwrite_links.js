@@ -1,6 +1,6 @@
 // Replaces rtd-address with new-address in links
 
-const rtd_address = 'canonical-mlflow-operator-proxy.readthedocs-hosted.com/';
+const rtd_address = 'canonical-mlflow-operator-proxy.readthedocs-hosted.com';
 const new_address = 'canonical.com/mlops/mlflow/docs';
 const new_path = '/' + new_address.split('/').slice(1).join('/');
 
