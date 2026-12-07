@@ -89,7 +89,7 @@ html_context = {
     # Docs branch in the repo; used in links for viewing the source files
     #
     # TODO: To customise the branch, uncomment and update as needed.
-    "repo_default_branch": "main",
+    "repo_branch": "main",
     # Docs location in the repo; used in links for viewing the source files
     #
     # TODO: To customise the directory, uncomment and update as needed.
@@ -110,9 +110,6 @@ html_context = {
 # - https://launchpad.net/example
 # - https://git.launchpad.net/example
 #
-html_theme_options = {
-    "source_edit_link": "https://github.com/canonical/mlflow-operator",
-}
 
 # Project slug; see https://meta.discourse.org/t/what-is-category-slug/87897
 #
