@@ -78,7 +78,7 @@ html_context = {
     # Your Matrix channel URL
     #
     # TODO: Change to your Matrix channel URL or leave empty.
-    "matrix": "https://matrix.to/#/#charmhub-mlops-kubeflow:ubuntu.com",
+    "matrix": "https://app.element.io/#/room/#charmhub-analytics:ubuntu.com",
     # Your documentation GitHub repository URL
     #
     # TODO: Change to your documentation GitHub repository URL or leave empty.
