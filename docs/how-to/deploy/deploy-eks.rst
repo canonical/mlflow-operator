@@ -128,7 +128,7 @@ Charmed MLflow also needs three hostnames: one for authentication, one for reach
 Deploy MLflow
 --------------
 
-Follow the steps in the :ref:`MLflow tutorial <tutorial_get_started>`, in the "Deploy MLflow" section, up to and including "Wait for all of the charm applications in the ``iam-core`` model to become ``active``". Skip the object storage and hostname setup in the tutorial, as you already did it above.
+Follow the steps in the :ref:`Deploy MLflow <tutorial_deploy_mlflow>` section of the MLflow tutorial, up to and including "Wait for all of the charm applications in the ``iam-core`` model to become ``active``". Skip the object storage and hostname setup in the tutorial, as you already did it above.
 
 Then, configure the region of the S3 bucket on the ``s3-integrator-global`` application in the ``mlflow`` model, using the region you exported as ``AWS_REGION``:
 
@@ -162,7 +162,7 @@ Verify that all three variables contain an IP address:
 
 .. note:: An ELB can be served by several IP addresses, and these can change over time. This approach is suitable for testing. For a long-lived deployment, create DNS records (for example, CNAME records in `Amazon Route 53 <https://aws.amazon.com/route53/>`_) that point your hostnames to the ELB hostnames, and use a CoreDNS ``rewrite name`` rule instead of the ``hosts`` block.
 
-Then, continue in the tutorial from "Configure Kubernetes DNS", and finish with "Wait for all of the charm applications in the ``istio-system``, ``iam`` and ``mlflow`` models to become ``active``".
+Then, continue in the tutorial from :ref:`Configure Kubernetes DNS <tutorial_configure_k8s_dns>`, and finish with :ref:`Wait for all of the charm applications in the istio-system, iam and mlflow models to become active <tutorial_wait_mlflow_active>`.
 
 Access your deployment
 -----------------------

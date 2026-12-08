@@ -131,6 +131,8 @@ Charmed MLflow also needs three hostnames: one for authentication, one for reach
    export UI_HOSTNAME=ui.mlflow.com
 
 
+.. _tutorial_deploy_mlflow:
+
 Deploy MLflow
 --------------
 
@@ -194,6 +196,8 @@ Find the IP addresses that correspond to your hostnames from the deployed load b
 
 Verify that all three variables contain an IP address by running ``echo "$AUTH_IP $API_IP $UI_IP"``.
 
+.. _tutorial_configure_k8s_dns:
+
 Configure Kubernetes DNS:
 
 a. Copy the code block rendered by running this command:
@@ -228,6 +232,8 @@ Configure host DNS:
     echo "$AUTH_IP $AUTH_HOSTNAME" | sudo tee -a /etc/hosts
     echo "$API_IP $API_HOSTNAME" | sudo tee -a /etc/hosts
     echo "$UI_IP $UI_HOSTNAME" | sudo tee -a /etc/hosts
+
+.. _tutorial_wait_mlflow_active:
 
 Wait for all of the charm applications in the ``istio-system``, ``iam`` and ``mlflow`` models to become ``active``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
