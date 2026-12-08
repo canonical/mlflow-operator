@@ -1,0 +1,6 @@
+html,
+input[type],
+textarea,
+select {
+  font-family: "Ubuntu variable", Ubuntu, Arial, sans-serif;
+}
