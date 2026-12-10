@@ -32,7 +32,7 @@ copyright = f"{datetime.date.today().year}"
 html_title = project
 
 # Documentation website URL
-ogp_site_url = os.environ.get("READTHEDOCS_CANONICAL_URL", "/")
+ogp_site_url = "https://canonical.com/mlops/mlflow/docs/"
 
 # Preview name of the documentation website
 # TODO: To use a different name for the project in previews, update the next line.
@@ -43,8 +43,7 @@ ogp_site_name = "Charmed MLflow"
 ogp_image = "https://assets.ubuntu.com/v1/cc828679-docs_illustration.svg"
 
 # Product favicon; shown in bookmarks, browser tabs, etc.
-# TODO: To customise the favicon, uncomment and update the next line.
-# html_favicon = "_static/favicon.png"
+html_favicon = "_static/favicon.png"
 
 # The theme for the HTML output
 html_theme = "ulwazi"
@@ -86,11 +85,12 @@ html_context = {
 # Sitemap configuration: https://sphinx-sitemap.readthedocs.io/
 #######################
 
-# Use RTD canonical URL to ensure duplicate pages have a specific canonical URL
-html_baseurl = os.environ.get("READTHEDOCS_CANONICAL_URL", "/")
+# Use the documentation URL for canonical links and the sitemap.
+html_baseurl = "https://canonical.com/mlops/mlflow/docs/"
 
 # sphinx-sitemap uses html_baseurl to generate the full URL for each page:
 sitemap_url_scheme = "{link}"
+sitemap_filename = "doc-sitemap.xml"
 
 # Include `lastmod` dates in the sitemap:
 sitemap_show_lastmod = True
@@ -108,7 +108,7 @@ sitemap_excludes = [
 # Template and asset locations #
 ################################
 
-# html_static_path = ["_static"]
+html_static_path = ["_static"]
 
 #############
 # Redirects #
@@ -220,11 +220,13 @@ exclude_patterns = [
 # Adds custom CSS files, located remotely or in 'html_static_path'.
 html_css_files = [
     "https://assets.ubuntu.com/v1/d86746ef-cookie_banner.css",
+    "font.css",
 ]
 
 # Adds custom JavaScript files, located remotely or in 'html_static_path'.
 html_js_files = [
     "https://assets.ubuntu.com/v1/287a5e8f-bundle.js",
+    "js/overwrite_links.js",
 ]
 
 # Appends extra markup to the end of every document written in reST
@@ -236,7 +238,7 @@ rst_epilog = """
 # Project slug
 # TODO: Set to your project slug. If your docs were hosted at
 # https://canonical.com/juju/docs/ops, you'd set this to "juju/docs/ops".
-slug = "charmed-mlflow"
+slug = "mlops/mlflow/docs"
 
 # Apply modern PDF styling and configuration
 set_modern_pdf_config = True
