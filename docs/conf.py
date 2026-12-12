@@ -58,7 +58,7 @@ html_context = {
     # TODO: Add community links; empty values hide individual links.
     "discourse": "",
     "mattermost": "",
-    "matrix": "https://matrix.to/#/#charmhub-mlops-kubeflow:ubuntu.com",
+    "matrix": "https://app.element.io/#/room/#charmhub-analytics:ubuntu.com",
     "github_url": "https://github.com/canonical/mlflow-operator",
     # Feedback and edit/view links require a valid `github_url`.
     # TODO: Set to False to hide feedback and page controls.
@@ -175,7 +175,8 @@ linkcheck_ignore = [
 # A regex list of URLs where anchors are ignored by 'make linkcheck
 linkcheck_anchors_ignore_for_url = [
     r"https://github\.com/.*",
-    r"https://charmhub\.io/grafana-agent-k8s/integrations*"
+    r"https://charmhub\.io/grafana-agent-k8s/integrations*",
+    r"https://app\.element\.io/.*",
 ]
 
 # How long the link checker will wait for a response for each request

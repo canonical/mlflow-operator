@@ -1,0 +1,3 @@
+how-to/deploy/deploy-mlflow-3-with-terraform.md index.rst
+how-to/integrate/integrate-ml-ckf-ck8s.md index.rst
+how-to/integrate/integrate-notebook.md index.rst
