@@ -23,6 +23,8 @@ from ops.testing import Harness
 from charm import (
     AUTH_CONFIG_CONTAINER_PATH,
     AUTH_MODULE_CONTAINER_PATH,
+    MAINTENANCE_DIR,
+    MAINTENANCE_SERVICE,
     METRICS_RELATION_NAME,
     MLFLOW_CLIENT_DEFAULT_TIER,
     MLFLOW_CLIENT_RELATION_ENDPOINT,
@@ -55,9 +57,10 @@ ON_EVENT_STEPS = [
     "_check_service_mesh_configured",
     "_ensure_bucket_exists",
     "_reconcile_auth_config",
-    "_generate_environment",  # Called when accessing self._mlflow_server_layer
+    "_reconcile_maintenance",
     "_get_artifact_store_data",
     "_reconcile_s3_ca_bundle",
+    "_generate_environment",  # Called when accessing self._mlflow_server_layer
     "_reconcile_policy_resource_manager",
     "_reconcile_identity_traffic_extension",
     "_reconcile_mlflow_client_grants",
@@ -534,9 +537,9 @@ class TestCharm:
             harness.charm._mlflow_server_layer,
             harness.charm.logger,
         )
-        assert harness.charm.container.get_plan().services == build_expected_pebble_service_plan(
-            expected_environment
-        )
+        services = harness.charm.container.get_plan().services
+        assert services.pop(MAINTENANCE_SERVICE).startup == "disabled"
+        assert services == build_expected_pebble_service_plan(expected_environment)
 
     @patch(
         "charm.MlflowCharm._get_backend_store_db_data", lambda *args, **kw: BACKEND_STORE_DB_DATA
@@ -1892,3 +1895,72 @@ class TestMlflowClientProvider:
         harness.remove_relation(relation_id)
 
         reconcile_mock.assert_called_once_with(exclude_relation_id=relation_id)
+
+
+class TestMaintenance:
+    def test_invalid_configuration_blocks(self, harness):
+        harness.begin()
+        with harness.hooks_disabled():
+            harness.update_config({"trace_archival_config": '{"unexpected":true}'})
+        with pytest.raises(ErrorWithStatus):
+            harness.charm._maintenance_enabled()
+
+    def test_archival_enabled_and_removed(self, harness):
+        harness.begin()
+        raw = json.dumps(
+            {
+                "trace_archival": {
+                    "enabled": True,
+                    "location": "s3://bucket/archive",
+                    "retention": "30d",
+                    "max_traces_per_pass": 100,
+                }
+            }
+        )
+        with harness.hooks_disabled():
+            harness.update_config({"trace_archival_config": raw})
+        with patch.object(
+            MlflowCharm,
+            "service_environment",
+            new_callable=PropertyMock,
+            return_value={"MLFLOW_BACKEND_STORE_URI": "postgresql://test"},
+        ):
+            harness.charm._reconcile_maintenance()
+            update_layer(
+                "mlflow-server",
+                harness.charm.container,
+                harness.charm._mlflow_server_layer,
+                logging.getLogger(__name__),
+            )
+            assert harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
+            assert harness.charm.container.pull(f"{MAINTENANCE_DIR}/archival.json").read() == raw
+            with harness.hooks_disabled():
+                harness.update_config({"trace_archival_config": ""})
+            harness.charm._reconcile_maintenance()
+            assert not harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
+
+    def test_archival_config_and_version_failure(self, harness):
+        harness.begin()
+        raw = json.dumps(
+            {
+                "trace_archival": {
+                    "enabled": True,
+                    "location": "s3://bucket/archive",
+                    "retention": "30d",
+                    "max_traces_per_pass": 100,
+                }
+            }
+        )
+        with harness.hooks_disabled():
+            harness.update_config({"trace_archival_config": raw})
+        harness.handle_exec(WORKLOAD_CONTAINER_NAME, ["python3"], result=1)
+        with pytest.raises(ErrorWithStatus, match="unsupported"):
+            harness.charm._reconcile_maintenance()
+
+    def test_empty_defaults_do_not_set_native_config(self, harness):
+        harness.begin()
+        with patch.object(
+            harness.charm, "_get_artifact_store_data", return_value=OBJECT_STORAGE_DATA_NORMALIZED
+        ), patch.object(harness.charm, "_get_backend_store_uri", return_value="postgresql://test"):
+            assert "MLFLOW_TRACE_ARCHIVAL_CONFIG" not in harness.charm._generate_environment()
+        assert harness.charm._maintenance_enabled() is False

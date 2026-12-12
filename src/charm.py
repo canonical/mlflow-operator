@@ -2,6 +2,7 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
+import hashlib
 import json
 import logging
 import secrets
@@ -68,7 +69,11 @@ from ops.charm import CharmBase
 from ops.model import ActiveStatus, BlockedStatus, MaintenanceStatus, WaitingStatus
 from ops.pebble import ExecError, Layer
 
+from maintenance_config import parse_archival
 from services.s3 import S3BucketWrapper
+
+MAINTENANCE_DIR = "/var/lib/pebble/default/maintenance"
+MAINTENANCE_SERVICE = "mlflow-maintenance"
 
 INGRESS_RELATION_NAME = "istio-ingress-route"
 # TODO: parametrize as per https://github.com/canonical/mlflow-operator/issues/521
@@ -434,7 +439,78 @@ class MlflowCharm(CharmBase):
             },
         }
 
+        enabled = self._maintenance_enabled()
+        layer_config["services"][MAINTENANCE_SERVICE] = {
+            "override": "replace",
+            "summary": "Trace archival",
+            "command": (
+                f"python3 {MAINTENANCE_DIR}/maintenance.py "
+                f"--archival-config {MAINTENANCE_DIR}/archival.json"
+            ),
+            "startup": "enabled" if enabled else "disabled",
+            "environment": self._maintenance_environment(),
+        }
         return Layer(layer_config)
+
+    def _maintenance_environment(self) -> dict:
+        digest = hashlib.sha256()
+        for content in (
+            self.config["trace_archival_config"],
+            Path("src/maintenance.py").read_text(),
+            Path("src/maintenance_config.py").read_text(),
+        ):
+            digest.update(content.encode())
+            digest.update(b"\0")
+        return {**self.service_environment, "MLFLOW_MAINTENANCE_CONFIG_HASH": digest.hexdigest()}
+
+    def _maintenance_enabled(self) -> bool:
+        try:
+            archival = parse_archival(self.config["trace_archival_config"])
+        except ValueError as error:
+            raise ErrorWithStatus(str(error), BlockedStatus) from error
+        return bool(archival and archival["trace_archival"]["enabled"])
+
+    def _reconcile_maintenance(self) -> None:
+        enabled = self._maintenance_enabled()
+        services = self.container.get_services()
+        plan = self.container.get_plan()
+        previous = plan.services.get(MAINTENANCE_SERVICE)
+        changed = previous and previous.environment != self._maintenance_environment()
+        if (not enabled or changed) and MAINTENANCE_SERVICE in services:
+            if services[MAINTENANCE_SERVICE].is_running():
+                self.container.stop(MAINTENANCE_SERVICE)
+        for name in ("maintenance.py", "maintenance_config.py"):
+            self.container.push(
+                f"{MAINTENANCE_DIR}/{name}",
+                Path(f"src/{name}").read_text(),
+                make_dirs=True,
+                permissions=0o644,
+            )
+        archival = parse_archival(self.config["trace_archival_config"])
+        # JSON is also YAML, the native archival reader's format.
+        self.container.push(
+            f"{MAINTENANCE_DIR}/archival.json",
+            json.dumps(archival) if archival else "",
+            make_dirs=True,
+            permissions=0o644,
+        )
+        if enabled:
+            process = self.container.exec(
+                [
+                    "python3",
+                    f"{MAINTENANCE_DIR}/maintenance.py",
+                    "--check",
+                    "--archival-config",
+                    f"{MAINTENANCE_DIR}/archival.json",
+                ]
+            )
+            try:
+                process.wait_output()
+            except ExecError as error:
+                # Validation output must never include workload credentials.
+                raise ErrorWithStatus(
+                    "Maintenance settings or the MLflow version are unsupported.", BlockedStatus
+                ) from error
 
     @property
     def _mlflow_exporter_layer(self) -> Layer:
@@ -860,11 +936,15 @@ class MlflowCharm(CharmBase):
             "IDENTITY_ALIASES": json.dumps(self._get_identity_aliases()),
             # so that MLflow's auth app can import the charm-written custom authentication module:
             "PYTHONPATH": AUTH_CONFIG_DIR,
-            # disabling MLflow's GenAI job-execution subsystem (online scoring, trace archival,
-            # prompt optimization): a tracking server does not need it, and it otherwise spawns
-            # several extra worker processes that each open database connections:
+            # Archival runs in the maintenance service. The general executor also starts
+            # scoring and optimization workers, each with database connections.
             "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
         }
+
+        if parse_archival(self.config["trace_archival_config"]):
+            environment_variables["MLFLOW_TRACE_ARCHIVAL_CONFIG"] = (
+                f"{MAINTENANCE_DIR}/archival.json"
+            )
 
         # NOTE: the following environment variables for direct artifact store access are necessary
         # also when the tracking server is in non-proxy mode for the UI to work when inspecting
@@ -1360,6 +1440,8 @@ class MlflowCharm(CharmBase):
         """
         if self.container.can_connect():
             services = self.container.get_services()
+            if MAINTENANCE_SERVICE in services and services[MAINTENANCE_SERVICE].is_running():
+                self.container.stop(MAINTENANCE_SERVICE)
             if self._container_name in services and services[self._container_name].is_running():
                 self.logger.info("Backend store relation removed; stopping the tracking server.")
                 self.container.stop(self._container_name)
@@ -1386,11 +1468,16 @@ class MlflowCharm(CharmBase):
             # authentication module, into the workload:
             self._reconcile_auth_config()
 
+            self._reconcile_maintenance()
+            self._reconcile_s3_ca_bundle(self._get_artifact_store_data())
+
             update_layer(
                 self._container_name, self._container, self._mlflow_server_layer, self.logger
             )
 
-            self._reconcile_s3_ca_bundle(self._get_artifact_store_data())
+            if self._maintenance_enabled():
+                if not self.container.get_service(MAINTENANCE_SERVICE).is_running():
+                    self.container.start(MAINTENANCE_SERVICE)
 
             self._reconcile_policy_resource_manager()
 

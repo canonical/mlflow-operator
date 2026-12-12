@@ -90,3 +90,8 @@ To download a specific file:
 ```python
 minio.download_file(default_bucket_name,'<minio file path>', '<notebook server file path>')
 ```
+
+## Trace archival
+
+See [Trace archival](docs/how-to/manage/trace-retention.rst) for scheduled archival
+of older trace payloads.
