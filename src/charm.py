@@ -69,7 +69,7 @@ from ops.charm import CharmBase
 from ops.model import ActiveStatus, BlockedStatus, MaintenanceStatus, WaitingStatus
 from ops.pebble import ExecError, Layer
 
-from maintenance_config import parse_archival
+from maintenance_config import ARCHIVAL_PREFIX, archival_settings
 from services.s3 import S3BucketWrapper
 
 MAINTENANCE_DIR = "/var/lib/pebble/default/maintenance"
@@ -455,7 +455,8 @@ class MlflowCharm(CharmBase):
     def _maintenance_environment(self) -> dict:
         digest = hashlib.sha256()
         for content in (
-            self.config["trace_archival_config"],
+            str(self.config["trace_archival_retention_days"]),
+            str(self.config["trace_archival_max_traces_per_pass"]),
             Path("src/maintenance.py").read_text(),
             Path("src/maintenance_config.py").read_text(),
         ):
@@ -463,12 +464,22 @@ class MlflowCharm(CharmBase):
             digest.update(b"\0")
         return {**self.service_environment, "MLFLOW_MAINTENANCE_CONFIG_HASH": digest.hexdigest()}
 
-    def _maintenance_enabled(self) -> bool:
+    def _archival_config(self) -> dict | None:
         try:
-            archival = parse_archival(self.config["trace_archival_config"])
+            settings = archival_settings(
+                self.config["trace_archival_retention_days"],
+                self.config["trace_archival_max_traces_per_pass"],
+            )
         except ValueError as error:
             raise ErrorWithStatus(str(error), BlockedStatus) from error
-        return bool(archival and archival["trace_archival"]["enabled"])
+        if settings is None:
+            return None
+        bucket = self._resolve_bucket_name(self._get_artifact_store_data())
+        settings["location"] = f"s3://{bucket}/{ARCHIVAL_PREFIX}"
+        return {"trace_archival": settings}
+
+    def _maintenance_enabled(self) -> bool:
+        return self._archival_config() is not None
 
     def _reconcile_maintenance(self) -> None:
         enabled = self._maintenance_enabled()
@@ -486,7 +497,7 @@ class MlflowCharm(CharmBase):
                 make_dirs=True,
                 permissions=0o644,
             )
-        archival = parse_archival(self.config["trace_archival_config"])
+        archival = self._archival_config()
         # JSON is also YAML, the native archival reader's format.
         self.container.push(
             f"{MAINTENANCE_DIR}/archival.json",
@@ -941,7 +952,7 @@ class MlflowCharm(CharmBase):
             "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
         }
 
-        if parse_archival(self.config["trace_archival_config"]):
+        if self._archival_config():
             environment_variables["MLFLOW_TRACE_ARCHIVAL_CONFIG"] = (
                 f"{MAINTENANCE_DIR}/archival.json"
             )

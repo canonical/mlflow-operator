@@ -12,10 +12,11 @@ import time
 from importlib.metadata import version
 from pathlib import Path
 
-from maintenance_config import parse_archival, policy_hash
+from maintenance_config import ARCHIVAL_INTERVAL_SECONDS, parse_archival, policy_hash
 
 # One connection owns this lock for the process lifetime, including sleep. A
 # per-pass lock permits replicas to run successive passes in the same interval.
+# Application-owned advisory-lock key shared by MLflow maintenance workers.
 LOCK_ID = 6871269035183
 SUPPORTED_MLFLOW = "3.15.1"
 
@@ -56,7 +57,7 @@ def serve(archival_path: str, stop: threading.Event) -> None:
         return
     uri = os.environ["MLFLOW_BACKEND_STORE_URI"]
     engine = create_engine(uri)
-    interval = archival["trace_archival"].get("interval_seconds", 300)
+    interval = archival["trace_archival"].get("interval_seconds", ARCHIVAL_INTERVAL_SECONDS)
     try:
         if engine.dialect.name != "postgresql":
             raise ValueError("Scheduled maintenance requires PostgreSQL")

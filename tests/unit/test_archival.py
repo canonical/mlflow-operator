@@ -5,7 +5,26 @@ import json
 
 import pytest
 
-from maintenance_config import parse_archival
+from maintenance_config import archival_settings, parse_archival
+
+
+@pytest.mark.parametrize(
+    "days,batch",
+    [(-1, 100), (36501, 100), (True, 100), (1.5, 100), (30, 0), (30, 1001), (30, True)],
+)
+def test_invalid_scalar_options_are_rejected(days, batch):
+    with pytest.raises(ValueError):
+        archival_settings(days, batch)
+
+
+def test_scalar_options_render_native_policy():
+    assert archival_settings(0, 100) is None
+    assert archival_settings(30, 200) == {
+        "enabled": True,
+        "retention": "30d",
+        "interval_seconds": 300,
+        "max_traces_per_pass": 200,
+    }
 
 
 def test_archival_requires_bounded_work():

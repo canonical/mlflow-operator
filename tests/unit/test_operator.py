@@ -1901,29 +1901,42 @@ class TestMaintenance:
     def test_invalid_configuration_blocks(self, harness):
         harness.begin()
         with harness.hooks_disabled():
-            harness.update_config({"trace_archival_config": '{"unexpected":true}'})
+            harness.update_config({"trace_archival_retention_days": -1})
         with pytest.raises(ErrorWithStatus):
             harness.charm._maintenance_enabled()
 
-    def test_archival_enabled_and_removed(self, harness):
+    @pytest.mark.parametrize(
+        "bucket,expected", [("relation-bucket", "relation-bucket"), ("", "mlflow")]
+    )
+    def test_archival_uses_artifact_bucket(self, harness, bucket, expected):
         harness.begin()
-        raw = json.dumps(
-            {
-                "trace_archival": {
-                    "enabled": True,
-                    "location": "s3://bucket/archive",
-                    "retention": "30d",
-                    "max_traces_per_pass": 100,
-                }
-            }
-        )
         with harness.hooks_disabled():
-            harness.update_config({"trace_archival_config": raw})
+            harness.update_config({"trace_archival_retention_days": 30})
+        with patch.object(
+            harness.charm,
+            "_get_artifact_store_data",
+            return_value={**OBJECT_STORAGE_DATA_NORMALIZED, "bucket": bucket},
+        ):
+            settings = harness.charm._archival_config()["trace_archival"]
+        assert settings == {
+            "enabled": True,
+            "retention": "30d",
+            "interval_seconds": 300,
+            "max_traces_per_pass": 100,
+            "location": f"s3://{expected}/trace-archive",
+        }
+
+    def test_archival_enabled_changed_and_disabled(self, harness):
+        harness.begin()
+        with harness.hooks_disabled():
+            harness.update_config({"trace_archival_retention_days": 30})
         with patch.object(
             MlflowCharm,
             "service_environment",
             new_callable=PropertyMock,
             return_value={"MLFLOW_BACKEND_STORE_URI": "postgresql://test"},
+        ), patch.object(
+            harness.charm, "_get_artifact_store_data", return_value=OBJECT_STORAGE_DATA_NORMALIZED
         ):
             harness.charm._reconcile_maintenance()
             update_layer(
@@ -1933,31 +1946,42 @@ class TestMaintenance:
                 logging.getLogger(__name__),
             )
             assert harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
-            assert harness.charm.container.pull(f"{MAINTENANCE_DIR}/archival.json").read() == raw
+            rendered = json.loads(
+                harness.charm.container.pull(f"{MAINTENANCE_DIR}/archival.json").read()
+            )
+            assert rendered == harness.charm._archival_config()
             with harness.hooks_disabled():
-                harness.update_config({"trace_archival_config": ""})
+                harness.update_config({"trace_archival_max_traces_per_pass": 200})
+            harness.charm._reconcile_maintenance()
+            assert not harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
+            update_layer(
+                "mlflow-server",
+                harness.charm.container,
+                harness.charm._mlflow_server_layer,
+                logging.getLogger(__name__),
+            )
+            assert harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
+            rendered = json.loads(
+                harness.charm.container.pull(f"{MAINTENANCE_DIR}/archival.json").read()
+            )
+            assert rendered["trace_archival"]["max_traces_per_pass"] == 200
+            with harness.hooks_disabled():
+                harness.update_config({"trace_archival_retention_days": 0})
             harness.charm._reconcile_maintenance()
             assert not harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
 
     def test_archival_config_and_version_failure(self, harness):
         harness.begin()
-        raw = json.dumps(
-            {
-                "trace_archival": {
-                    "enabled": True,
-                    "location": "s3://bucket/archive",
-                    "retention": "30d",
-                    "max_traces_per_pass": 100,
-                }
-            }
-        )
         with harness.hooks_disabled():
-            harness.update_config({"trace_archival_config": raw})
+            harness.update_config({"trace_archival_retention_days": 30})
         harness.handle_exec(WORKLOAD_CONTAINER_NAME, ["python3"], result=1)
-        with pytest.raises(ErrorWithStatus, match="unsupported"):
-            harness.charm._reconcile_maintenance()
+        with patch.object(
+            harness.charm, "_get_artifact_store_data", return_value=OBJECT_STORAGE_DATA_NORMALIZED
+        ):
+            with pytest.raises(ErrorWithStatus, match="unsupported"):
+                harness.charm._reconcile_maintenance()
 
-    def test_empty_defaults_do_not_set_native_config(self, harness):
+    def test_disabled_defaults_do_not_set_native_config(self, harness):
         harness.begin()
         with patch.object(
             harness.charm, "_get_artifact_store_data", return_value=OBJECT_STORAGE_DATA_NORMALIZED

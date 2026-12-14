@@ -6,6 +6,23 @@
 import hashlib
 import re
 
+ARCHIVAL_INTERVAL_SECONDS = 300
+ARCHIVAL_PREFIX = "trace-archive"
+
+
+def archival_settings(retention_days: int, max_traces_per_pass: int) -> dict | None:
+    """Build native scheduler settings from the charm's scalar options."""
+    _integer(retention_days, "trace_archival_retention_days", minimum=0)
+    _integer(max_traces_per_pass, "trace_archival_max_traces_per_pass", maximum=1000)
+    if retention_days == 0:
+        return None
+    return {
+        "enabled": True,
+        "retention": f"{retention_days}d",
+        "interval_seconds": ARCHIVAL_INTERVAL_SECONDS,
+        "max_traces_per_pass": max_traces_per_pass,
+    }
+
 
 def _mapping(value, allowed, name):
     if not isinstance(value, dict) or set(value) - set(allowed):
@@ -20,7 +37,7 @@ def _integer(value, name, maximum=36500, minimum=1):
 
 
 def parse_archival(raw: str) -> dict | None:
-    """Validate native archival settings without importing MLflow in the charm."""
+    """Validate the rendered archival file before the worker opens its stores."""
     if not raw or not raw.strip():
         return None
     import yaml
@@ -28,7 +45,7 @@ def parse_archival(raw: str) -> dict | None:
     try:
         data = yaml.safe_load(raw)
     except yaml.YAMLError as error:
-        raise ValueError("trace_archival_config must be YAML") from error
+        raise ValueError("Archival configuration must be YAML") from error
     _mapping(data, ("trace_archival",), "archival configuration")
     settings = _mapping(
         data.get("trace_archival"),
