@@ -93,5 +93,5 @@ minio.download_file(default_bucket_name,'<minio file path>', '<notebook server f
 
 ## Trace archival
 
-See [Trace archival](docs/how-to/manage/trace-retention.rst) for scheduled archival
+See [Trace archival](docs/how-to/manage/trace-retention.rst) for native scheduled archival
 of older trace payloads.

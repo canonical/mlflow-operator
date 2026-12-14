@@ -77,7 +77,7 @@ options:
     default: 0
   trace_archival_max_traces_per_pass:
     description: |
-      Maximum number of traces archived in one scheduler pass, from 1 to 1000.
+      Maximum number of traces archived per server scheduler pass, from 1 to 1000.
       Candidate selection may examine more traces. Applies when archival is enabled.
     type: int
     default: 100

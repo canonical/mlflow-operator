@@ -7,7 +7,7 @@ disabled by default and requires the tested MLflow 3.15.1 workload and PostgreSQ
 Archival configuration
 ----------------------
 
-To archive finalized traces older than 30 days, up to 100 traces per pass:
+To archive finalized traces older than 30 days, up to 100 traces per server pass:
 
 .. code-block:: bash
 
@@ -21,25 +21,28 @@ selection may examine more traces.
 Archives use ``trace-archive/`` in the existing MLflow artifact bucket. The bucket
 comes from the S3 relation, falling back to ``default_artifact_root`` when the
 relation omits it. The endpoint and credentials come from the existing relation.
-The charm renders MLflow's native configuration and polls every 300 seconds.
-The polling interval is internal.
+The charm renders MLflow's native configuration. Its periodic task polls every
+minute and admits archival passes at an internal interval of 300 seconds.
 
 Native workspace and experiment archival overrides apply. Archived traces remain
 readable, while span-content searches and additional span writes are unavailable.
 
-Maintenance process
--------------------
+Native scheduling
+-----------------
 
-In MLflow 3.15.1, automatic archival runs through the general job executor, which
-also starts scoring and optimization workers. The charm keeps that executor
-disabled and runs the native archival scheduler in the ``mlflow-maintenance``
-Pebble service. One PostgreSQL session lock selects a maintenance process across
-replicas and remains held between polls.
+MLflow's job executor starts with the tracking server and runs its native archival
+scheduler. It also provides scoring and optimization workers. The charm restarts
+the tracking server when archival settings change so MLflow reloads its configuration.
 
-The service writes ``archival-poll`` events to its workload log. They include the
-count returned by MLflow and a configuration hash. MLflow logs individual workspace
-failures and retries them on later polls. The aggregate count does not confirm that
-every workspace succeeded.
+The scheduler lock and interval are local to each server process. With multiple
+tracking servers, each can run a pass with its own batch limit. MLflow checks the
+trace state and payload generation when finalizing archival. The configured batch
+limit is not a deployment-wide limit.
+
+Read MLflow's native scheduler messages in the tracking server's workload log.
+They report archived traces and processed workspace scopes. Individual workspace
+failures are logged and retried on later passes. The aggregate count does not
+confirm that every workspace succeeded.
 
 To stop archival:
 
@@ -47,4 +50,5 @@ To stop archival:
 
    juju config mlflow-server trace_archival_retention_days=0
 
-Archival preserves trace data. Permanent deletion is a separate operation.
+Disabling archival leaves the native job executor enabled. Archival preserves
+trace data. Permanent deletion is a separate operation.

@@ -21,10 +21,9 @@ from ops.pebble import ExecError, Service
 from ops.testing import Harness
 
 from charm import (
+    ARCHIVAL_CONFIG_PATH,
     AUTH_CONFIG_CONTAINER_PATH,
     AUTH_MODULE_CONTAINER_PATH,
-    MAINTENANCE_DIR,
-    MAINTENANCE_SERVICE,
     METRICS_RELATION_NAME,
     MLFLOW_CLIENT_DEFAULT_TIER,
     MLFLOW_CLIENT_RELATION_ENDPOINT,
@@ -57,7 +56,7 @@ ON_EVENT_STEPS = [
     "_check_service_mesh_configured",
     "_ensure_bucket_exists",
     "_reconcile_auth_config",
-    "_reconcile_maintenance",
+    "_reconcile_archival_config",
     "_get_artifact_store_data",
     "_reconcile_s3_ca_bundle",
     "_generate_environment",  # Called when accessing self._mlflow_server_layer
@@ -140,7 +139,6 @@ EXPECTED_COMMON_ENVIRONMENT = {
     "MLFLOW_RBAC_SEED_DEFAULT_ROLES": "false",
     "MLFLOW_S3_ENDPOINT_URL": EXPECTED_S3_ENDPOINT,
     "MLFLOW_SERVER_DISABLE_SECURITY_MIDDLEWARE": "true",
-    "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
     "PYTHONPATH": "/var/lib/pebble/default/auth",
 }
 EXPECTED_ENVIRONMENT_NON_PROXY_MODE = {
@@ -538,7 +536,6 @@ class TestCharm:
             harness.charm.logger,
         )
         services = harness.charm.container.get_plan().services
-        assert services.pop(MAINTENANCE_SERVICE).startup == "disabled"
         assert services == build_expected_pebble_service_plan(expected_environment)
 
     @patch(
@@ -1897,13 +1894,13 @@ class TestMlflowClientProvider:
         reconcile_mock.assert_called_once_with(exclude_relation_id=relation_id)
 
 
-class TestMaintenance:
+class TestArchival:
     def test_invalid_configuration_blocks(self, harness):
         harness.begin()
         with harness.hooks_disabled():
             harness.update_config({"trace_archival_retention_days": -1})
         with pytest.raises(ErrorWithStatus):
-            harness.charm._maintenance_enabled()
+            harness.charm._archival_config()
 
     @pytest.mark.parametrize(
         "bucket,expected", [("relation-bucket", "relation-bucket"), ("", "mlflow")]
@@ -1926,51 +1923,52 @@ class TestMaintenance:
             "location": f"s3://{expected}/trace-archive",
         }
 
-    def test_archival_enabled_changed_and_disabled(self, harness):
+    def test_archival_changes_restart_server(self, harness):
         harness.begin()
         with harness.hooks_disabled():
             harness.update_config({"trace_archival_retention_days": 30})
         with patch.object(
-            MlflowCharm,
-            "service_environment",
-            new_callable=PropertyMock,
-            return_value={"MLFLOW_BACKEND_STORE_URI": "postgresql://test"},
-        ), patch.object(
             harness.charm, "_get_artifact_store_data", return_value=OBJECT_STORAGE_DATA_NORMALIZED
-        ):
-            harness.charm._reconcile_maintenance()
+        ), patch.object(harness.charm, "_get_backend_store_uri", return_value="postgresql://test"):
+            harness.charm._reconcile_archival_config()
+            first = harness.charm._mlflow_server_layer
+            assert set(first.services) == {WORKLOAD_CONTAINER_NAME}
+            assert (
+                first.services[WORKLOAD_CONTAINER_NAME].environment["MLFLOW_TRACE_ARCHIVAL_CONFIG"]
+                == ARCHIVAL_CONFIG_PATH
+            )
             update_layer(
-                "mlflow-server",
+                WORKLOAD_CONTAINER_NAME,
                 harness.charm.container,
-                harness.charm._mlflow_server_layer,
+                first,
                 logging.getLogger(__name__),
             )
-            assert harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
-            rendered = json.loads(
-                harness.charm.container.pull(f"{MAINTENANCE_DIR}/archival.json").read()
-            )
-            assert rendered == harness.charm._archival_config()
             with harness.hooks_disabled():
                 harness.update_config({"trace_archival_max_traces_per_pass": 200})
-            harness.charm._reconcile_maintenance()
-            assert not harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
-            update_layer(
-                "mlflow-server",
-                harness.charm.container,
-                harness.charm._mlflow_server_layer,
-                logging.getLogger(__name__),
-            )
-            assert harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
-            rendered = json.loads(
-                harness.charm.container.pull(f"{MAINTENANCE_DIR}/archival.json").read()
-            )
+            harness.charm._reconcile_archival_config()
+            changed = harness.charm._mlflow_server_layer
+            assert changed.services != first.services
+            with patch.object(harness.charm.container, "replan") as replan:
+                update_layer(
+                    WORKLOAD_CONTAINER_NAME,
+                    harness.charm.container,
+                    changed,
+                    logging.getLogger(__name__),
+                )
+                replan.assert_called_once()
+            rendered = json.loads(harness.charm.container.pull(ARCHIVAL_CONFIG_PATH).read())
             assert rendered["trace_archival"]["max_traces_per_pass"] == 200
             with harness.hooks_disabled():
                 harness.update_config({"trace_archival_retention_days": 0})
-            harness.charm._reconcile_maintenance()
-            assert not harness.charm.container.get_service(MAINTENANCE_SERVICE).is_running()
+            harness.charm._reconcile_archival_config()
+            disabled = harness.charm._mlflow_server_layer
+            environment = disabled.services[WORKLOAD_CONTAINER_NAME].environment
+            assert "MLFLOW_TRACE_ARCHIVAL_CONFIG" not in environment
+            assert "MLFLOW_SERVER_ENABLE_JOB_EXECUTION" not in environment
+            assert disabled.services != changed.services
+            assert harness.charm.container.pull(ARCHIVAL_CONFIG_PATH).read() == ""
 
-    def test_archival_config_and_version_failure(self, harness):
+    def test_archival_version_failure(self, harness):
         harness.begin()
         with harness.hooks_disabled():
             harness.update_config({"trace_archival_retention_days": 30})
@@ -1978,13 +1976,15 @@ class TestMaintenance:
         with patch.object(
             harness.charm, "_get_artifact_store_data", return_value=OBJECT_STORAGE_DATA_NORMALIZED
         ):
-            with pytest.raises(ErrorWithStatus, match="unsupported"):
-                harness.charm._reconcile_maintenance()
+            with pytest.raises(ErrorWithStatus, match="3.15.1"):
+                harness.charm._reconcile_archival_config()
 
-    def test_disabled_defaults_do_not_set_native_config(self, harness):
+    def test_defaults_leave_native_jobs_enabled_without_archival(self, harness):
         harness.begin()
         with patch.object(
             harness.charm, "_get_artifact_store_data", return_value=OBJECT_STORAGE_DATA_NORMALIZED
         ), patch.object(harness.charm, "_get_backend_store_uri", return_value="postgresql://test"):
-            assert "MLFLOW_TRACE_ARCHIVAL_CONFIG" not in harness.charm._generate_environment()
-        assert harness.charm._maintenance_enabled() is False
+            environment = harness.charm._generate_environment()
+            assert "MLFLOW_TRACE_ARCHIVAL_CONFIG" not in environment
+            assert "MLFLOW_SERVER_ENABLE_JOB_EXECUTION" not in environment
+        assert harness.charm._archival_config() is None

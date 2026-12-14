@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from maintenance_config import archival_settings, parse_archival
+from archival_config import archival_settings
 
 
 @pytest.mark.parametrize(
@@ -25,31 +25,6 @@ def test_scalar_options_render_native_policy():
         "interval_seconds": 300,
         "max_traces_per_pass": 200,
     }
-
-
-def test_archival_requires_bounded_work():
-    raw = {
-        "trace_archival": {
-            "enabled": True,
-            "location": "s3://artifacts/archive",
-            "retention": "30d",
-            "max_traces_per_pass": 100,
-        }
-    }
-    assert parse_archival(json.dumps(raw)) == raw
-    del raw["trace_archival"]["max_traces_per_pass"]
-    with pytest.raises(ValueError):
-        parse_archival(json.dumps(raw))
-
-
-@pytest.mark.parametrize("raw", ["null", "[]", "{}", "trace_archival: true"])
-def test_invalid_archival_settings(raw):
-    with pytest.raises(ValueError):
-        parse_archival(raw)
-
-
-def test_archival_is_disabled_by_default():
-    assert parse_archival("") is None
 
 
 def test_native_archive_keeps_trace_readable(tracking_store, make_trace, tmp_path):
@@ -74,43 +49,47 @@ def test_native_archive_keeps_trace_readable(tracking_store, make_trace, tmp_pat
             assert session.query(SqlSpan).filter_by(trace_id=trace_id).one().content == ""
 
 
-def test_maintenance_initializes_native_scheduler_stores(
+def test_native_periodic_task_initializes_stores_and_archives(
     tracking_store, make_trace, tmp_path, monkeypatch
 ):
-    from mlflow.server import handlers, workspace_helpers
-    from mlflow.tracing import trace_archival_config, trace_archival_service
-    from mlflow.utils.workspace_context import ServerWorkspaceContext
+    import os
+    import subprocess
+    import sys
 
-    import maintenance
+    from mlflow.server.constants import ARTIFACT_ROOT_ENV_VAR, BACKEND_STORE_URI_ENV_VAR
+    from mlflow.utils.workspace_context import ServerWorkspaceContext
 
     store = tracking_store
     with ServerWorkspaceContext("team"):
         experiment_id = store.create_experiment("scheduled-archive")
         trace_id = make_trace(store, experiment_id, 3, 1000)
     config = tmp_path / "archival.json"
-    config.write_text(
-        json.dumps(
-            {
-                "trace_archival": {
-                    "enabled": True,
-                    "location": (tmp_path / "archive").as_uri(),
-                    "retention": "30d",
-                    "interval_seconds": 1,
-                    "max_traces_per_pass": 1,
-                }
-            }
-        )
-    )
-    monkeypatch.setenv("MLFLOW_BACKEND_STORE_URI", store.db_uri)
-    monkeypatch.setenv("MLFLOW_DEFAULT_ARTIFACT_ROOT", store.artifact_root_uri)
+    settings = archival_settings(30, 1)
+    settings["location"] = (tmp_path / "archive").as_uri()
+    config.write_text(json.dumps({"trace_archival": settings}))
+    monkeypatch.setenv(BACKEND_STORE_URI_ENV_VAR, store.db_uri)
+    monkeypatch.setenv(ARTIFACT_ROOT_ENV_VAR, store.artifact_root_uri)
     monkeypatch.setenv("MLFLOW_TRACE_ARCHIVAL_CONFIG", str(config))
-    monkeypatch.setattr(handlers, "_tracking_store", None)
-    monkeypatch.setattr(handlers, "_model_registry_store", None)
-    monkeypatch.setattr(workspace_helpers, "_workspace_store", None)
-    monkeypatch.setattr(trace_archival_config, "_TRACE_ARCHIVAL_SERVER_CONFIG_CACHE", None)
-    monkeypatch.setattr(trace_archival_service, "_TRACE_ARCHIVAL_SCHEDULER_LAST_RUN_MONOTONIC", 0)
-    tracking = maintenance.initialize_stores()
-    assert tracking.db_uri == store.db_uri
-    assert trace_archival_service.run_trace_archival_scheduler() == 1
+    # A fresh consumer resolves stores from the environment set by `mlflow server`.
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+from huey import MemoryHuey
+from mlflow.server.jobs.utils import register_periodic_tasks
+huey = MemoryHuey()
+register_periodic_tasks(huey)
+task = next(t for t in huey._registry.periodic_tasks if t.name == 'trace_archival_scheduler')
+task.execute()
+""",
+        ],
+        env=os.environ.copy(),
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert list((tmp_path / "archive").rglob("traces.pb"))
     with ServerWorkspaceContext("team"):
-        assert tracking.get_trace(trace_id).data.spans[0].name == "retained evidence"
+        assert store.get_trace(trace_id).data.spans[0].name == "retained evidence"
