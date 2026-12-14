@@ -66,3 +66,18 @@ options:
       blocked until the waypoint principal is configured.
     type: string
     default: ""
+  trace_archival_retention_days:
+    description: |
+      Archive finalized trace payloads older than this many days. Zero disables
+      archival. Accepts 0 to 36500. Archives use the trace-archive prefix in the
+      MLflow artifact bucket and the existing S3 relation credentials. Archived
+      traces remain readable, while searches over span contents become unavailable.
+      Requires the tested MLflow 3.15.1 workload.
+    type: int
+    default: 0
+  trace_archival_max_traces_per_pass:
+    description: |
+      Maximum number of traces archived per server scheduler pass, from 1 to 1000.
+      Candidate selection may examine more traces. Applies when archival is enabled.
+    type: int
+    default: 100

@@ -2,6 +2,7 @@
 # Copyright 2026 Canonical Ltd.
 # See LICENSE file for licensing details.
 
+import hashlib
 import json
 import logging
 import secrets
@@ -68,7 +69,10 @@ from ops.charm import CharmBase
 from ops.model import ActiveStatus, BlockedStatus, MaintenanceStatus, WaitingStatus
 from ops.pebble import ExecError, Layer
 
+from archival_config import ARCHIVAL_PREFIX, archival_settings
 from services.s3 import S3BucketWrapper
+
+ARCHIVAL_CONFIG_PATH = "/var/lib/pebble/default/trace-archival.json"
 
 INGRESS_RELATION_NAME = "istio-ingress-route"
 # TODO: parametrize as per https://github.com/canonical/mlflow-operator/issues/521
@@ -435,6 +439,45 @@ class MlflowCharm(CharmBase):
         }
 
         return Layer(layer_config)
+
+    def _archival_config(self) -> dict | None:
+        try:
+            settings = archival_settings(
+                self.config["trace_archival_retention_days"],
+                self.config["trace_archival_max_traces_per_pass"],
+            )
+        except ValueError as error:
+            raise ErrorWithStatus(str(error), BlockedStatus) from error
+        if settings is None:
+            return None
+        bucket = self._resolve_bucket_name(self._get_artifact_store_data())
+        settings["location"] = f"s3://{bucket}/{ARCHIVAL_PREFIX}"
+        return {"trace_archival": settings}
+
+    def _reconcile_archival_config(self) -> None:
+        """Render the configuration consumed by MLflow's native scheduler."""
+        archival = self._archival_config()
+        if archival:
+            process = self.container.exec(
+                [
+                    "python3",
+                    "-c",
+                    "from importlib.metadata import version; "
+                    "raise SystemExit(version('mlflow') != '3.15.1')",
+                ]
+            )
+            try:
+                process.wait_output()
+            except ExecError as error:
+                raise ErrorWithStatus(
+                    "Trace archival requires the tested MLflow 3.15.1 workload.", BlockedStatus
+                ) from error
+        self.container.push(
+            ARCHIVAL_CONFIG_PATH,
+            json.dumps(archival) if archival else "",
+            make_dirs=True,
+            permissions=0o644,
+        )
 
     @property
     def _mlflow_exporter_layer(self) -> Layer:
@@ -860,11 +903,14 @@ class MlflowCharm(CharmBase):
             "IDENTITY_ALIASES": json.dumps(self._get_identity_aliases()),
             # so that MLflow's auth app can import the charm-written custom authentication module:
             "PYTHONPATH": AUTH_CONFIG_DIR,
-            # disabling MLflow's GenAI job-execution subsystem (online scoring, trace archival,
-            # prompt optimization): a tracking server does not need it, and it otherwise spawns
-            # several extra worker processes that each open database connections:
-            "MLFLOW_SERVER_ENABLE_JOB_EXECUTION": "false",
         }
+
+        if archival := self._archival_config():
+            environment_variables["MLFLOW_TRACE_ARCHIVAL_CONFIG"] = ARCHIVAL_CONFIG_PATH
+            # MLflow caches this file. Changing the layer environment restarts the server.
+            environment_variables["MLFLOW_TRACE_ARCHIVAL_CONFIG_HASH"] = hashlib.sha256(
+                json.dumps(archival, sort_keys=True).encode()
+            ).hexdigest()
 
         # NOTE: the following environment variables for direct artifact store access are necessary
         # also when the tracking server is in non-proxy mode for the UI to work when inspecting
@@ -1386,11 +1432,12 @@ class MlflowCharm(CharmBase):
             # authentication module, into the workload:
             self._reconcile_auth_config()
 
+            self._reconcile_archival_config()
+            self._reconcile_s3_ca_bundle(self._get_artifact_store_data())
+
             update_layer(
                 self._container_name, self._container, self._mlflow_server_layer, self.logger
             )
-
-            self._reconcile_s3_ca_bundle(self._get_artifact_store_data())
 
             self._reconcile_policy_resource_manager()
 
