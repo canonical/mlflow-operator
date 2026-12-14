@@ -36,7 +36,7 @@ To upgrade MLflow from 2.15 to 2.22, run the following commands:
 
 After the `mlflow-server` charm upgrade, the tracking server is expected not to be able to start, because database migrations are to be run after the schema change that comes with the tracking server's upgrade, for the new version of the application to start successfully. While the newer Charmed MLflow 3 takes care of running database migrations for you on charm upgrades, Charmed MLflow 2 does not and you are expected to manually migrate the database. To achieve that:
 
-1. Connect to one of the containers of the tracking server, for example to the one from pod `mlflow-server-0` in the `kubeflow` namespace:
+1. Connect to one of the containers of the tracking server, for example to the one from pod `mlflow-server-0` in the Kubeflow namespace:
 
    .. code-block:: bash
 
