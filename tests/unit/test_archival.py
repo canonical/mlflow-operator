@@ -57,6 +57,7 @@ def test_native_periodic_task_initializes_stores_and_archives(
     import sys
 
     from mlflow.server.constants import ARTIFACT_ROOT_ENV_VAR, BACKEND_STORE_URI_ENV_VAR
+    from mlflow.store.tracking.dbmodels.models import SqlSpan
     from mlflow.utils.workspace_context import ServerWorkspaceContext
 
     store = tracking_store
@@ -93,3 +94,5 @@ task.execute()
     assert list((tmp_path / "archive").rglob("traces.pb"))
     with ServerWorkspaceContext("team"):
         assert store.get_trace(trace_id).data.spans[0].name == "retained evidence"
+        with store.ManagedSessionMaker() as session:
+            assert session.query(SqlSpan).filter_by(trace_id=trace_id).one().content == ""
