@@ -2,8 +2,6 @@ import datetime
 import os
 import textwrap
 
-import yaml
-
 # Configuration for the Sphinx documentation builder.
 # All configuration specific to your project should be done in this file.
 #
@@ -263,19 +261,3 @@ rst_prolog = """
 .. role:: vale-ignore
     :class: vale-ignore
 """
-
-# Configuration for Intersphinx projects
-#
-intersphinx_mapping = {
-    "starter-pack": (
-        "https://canonical-example-product-documentation.readthedocs-hosted.com/en/latest",
-        None,
-    )
-}
-
-if "discourse_prefix" not in html_context and "discourse" in html_context:
-    html_context["discourse_prefix"] = html_context["discourse"] + "/t/"
-
-if os.path.exists("./reuse/substitutions.yaml"):
-    with open("./reuse/substitutions.yaml", encoding="utf-8") as fd:
-        myst_substitutions = yaml.safe_load(fd.read())
