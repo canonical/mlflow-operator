@@ -15,7 +15,7 @@ It is intended for data scientists and ML engineers, looking to optimise their M
 
 .. toctree::
    :hidden:
-   :maxdepth: 2
+   :maxdepth: 3
 
    Tutorials <tutorial/index>
    How to <how-to/index>
