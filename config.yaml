@@ -66,3 +66,9 @@ options:
       blocked until the waypoint principal is configured.
     type: string
     default: ""
+  encryption-passphrase:
+    type: secret
+    description: |
+      The encryption passphrase is the master secret used to encrypt all stored API keys in the database. It is recommended that it secured periodically for security best practices.
+
+      For more information see https://mlflow.org/docs/latest/genai/governance/ai-gateway/api-keys/key-rotation/#rotating-the-encryption-passphrase
