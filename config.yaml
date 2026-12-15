@@ -69,6 +69,8 @@ options:
   encryption-passphrase:
     type: secret
     description: |
-      The encryption passphrase is the master secret used to encrypt all stored API keys in the database. It is recommended that it secured periodically for security best practices.
+      URI of a Juju user secret containing the encryption apssphrase under the 'passphrase' key. The secret must be granted to the application. This option is required; the charm blocksuntil the passphrase is available.
+
+      The encryption passphrase is the master secret used to encrypt all stored API keys in the database. It is recommended that it rotated periodically for security best practices.
 
       For more information see https://mlflow.org/docs/latest/genai/governance/ai-gateway/api-keys/key-rotation/#rotating-the-encryption-passphrase
