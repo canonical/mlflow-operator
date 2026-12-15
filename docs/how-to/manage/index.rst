@@ -24,3 +24,10 @@ For the newer, experimental Charmed MLflow 3, learn how to configure user grants
    :maxdepth: 1
 
    configure-rbac-across-workspaces
+
+Configure outbound connections through an HTTP proxy:
+
+.. toctree::
+   :maxdepth: 1
+
+   configure-egress-proxy
