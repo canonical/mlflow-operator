@@ -26,7 +26,7 @@ class SecretKeyMissingError(Exception):
 def get_user_secret_value(model: Model, secret_id: str, key: str, latest: bool = False) -> str:
     """Return the value that the given user secret holds under the given key.
 
-    We need keep the current value of the passphrase until we have ensured that the API keys
+    We need to keep the current value of the passphrase until we have ensured that the API keys
     have been migrated to the new passphrase correctly. This is done in a charm method separate
     from this function.
 
