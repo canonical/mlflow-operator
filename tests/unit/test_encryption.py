@@ -11,11 +11,7 @@ from charmed_kubeflow_chisme.exceptions import ErrorWithStatus
 from ops.model import BlockedStatus, ModelError, SecretNotFoundError
 from ops.testing import Harness
 
-from charm import (
-    ENCRYPTION_PASSPHRASE_REQUIRED_LOG_MESSAGE,
-    ENCRYPTION_PASSPHRASE_REQUIRED_STATUS_MESSAGE,
-    MlflowCharm,
-)
+from charm import MlflowCharm
 from utils import SecretKeyMissingError, SecretNotGrantedError
 
 CHARM_NAME = "mlflow-server"
@@ -23,6 +19,12 @@ CONFIG_OPTION_NAME_FOR_ENCRYPTION_PASSPHRASE = "encryption-passphrase"
 ENCRYPTION_PASSPHRASE_SECRET_KEY = "passphrase"
 ENCRYPTION_PASSPHRASE_SECRET_ID = "secret:nevergonnagiveuup000"
 EXPECTED_ENCRYPTION_PASSPHRASE = "test-encryption-passphrase"
+# redefined here rather than imported from the charm, so that changing them is caught:
+EXPECTED_MISSING_CONFIG_STATUS_MESSAGE = "Missing encryption-passphrase config"
+EXPECTED_MISSING_CONFIG_LOG_MESSAGE = (
+    "Config 'encryption-passphrase' is not set. Set it to the URI of a Juju secret granted to "
+    "this application and holding the passphrase under the 'passphrase' key."
+)
 
 
 def add_encryption_passphrase_secret(harness: Harness, content: dict) -> str:
@@ -43,10 +45,8 @@ class TestEncryption:
         with caplog.at_level(logging.ERROR), pytest.raises(ErrorWithStatus) as exc_info:
             harness.charm._get_encryption_passphrase()
 
-        assert exc_info.value.status == BlockedStatus(
-            ENCRYPTION_PASSPHRASE_REQUIRED_STATUS_MESSAGE
-        )
-        assert ENCRYPTION_PASSPHRASE_REQUIRED_LOG_MESSAGE in caplog.text
+        assert exc_info.value.status == BlockedStatus(EXPECTED_MISSING_CONFIG_STATUS_MESSAGE)
+        assert EXPECTED_MISSING_CONFIG_LOG_MESSAGE in caplog.text
 
     @pytest.mark.parametrize(
         "error, expected_message",
