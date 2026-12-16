@@ -166,6 +166,18 @@ ENCRYPTION_PASSPHRASE_REQUIRED_LOG_MESSAGE = (
     "secret granted to this application and holding the passphrase under the "
     f"'{ENCRYPTION_PASSPHRASE_SECRET_KEY}' key."
 )
+# messages for when the secret cannot provide the passphrase, to fill in with `str.format`:
+ENCRYPTION_PASSPHRASE_SECRET_NOT_FOUND_STATUS_MESSAGE = "Secret {secret_id} not found"
+ENCRYPTION_PASSPHRASE_SECRET_NOT_GRANTED_STATUS_MESSAGE = (
+    "Secret {secret_id} not granted, run: juju grant-secret {secret_id} {app_name}"
+)
+ENCRYPTION_PASSPHRASE_SECRET_KEY_MISSING_STATUS_MESSAGE = (
+    f"Secret {{secret_id}} has no '{ENCRYPTION_PASSPHRASE_SECRET_KEY}' key"
+)
+ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE = (
+    "Failed to read secret {secret_id}. Check the unit logs and act accordingly."
+)
+ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE = "Failed to read secret {secret_id}: {error}"
 
 S3_RELATION_NAME = "s3-credentials"
 
@@ -989,22 +1001,32 @@ class MlflowCharm(CharmBase):
                 self.model, secret_id, ENCRYPTION_PASSPHRASE_SECRET_KEY, latest=latest
             )
         except SecretNotFoundError:
-            raise ErrorWithStatus(f"Secret {secret_id} not found", BlockedStatus)
+            raise ErrorWithStatus(
+                ENCRYPTION_PASSPHRASE_SECRET_NOT_FOUND_STATUS_MESSAGE.format(secret_id=secret_id),
+                BlockedStatus,
+            )
         except SecretNotGrantedError:
             raise ErrorWithStatus(
-                f"Secret {secret_id} not granted, run: "
-                f"juju grant-secret {secret_id} {self.app.name}",
+                ENCRYPTION_PASSPHRASE_SECRET_NOT_GRANTED_STATUS_MESSAGE.format(
+                    secret_id=secret_id, app_name=self.app.name
+                ),
                 BlockedStatus,
             )
         except SecretKeyMissingError:
             raise ErrorWithStatus(
-                f"Secret {secret_id} has no '{ENCRYPTION_PASSPHRASE_SECRET_KEY}' key",
+                ENCRYPTION_PASSPHRASE_SECRET_KEY_MISSING_STATUS_MESSAGE.format(
+                    secret_id=secret_id
+                ),
                 BlockedStatus,
             )
         except ModelError as error:
-            self.logger.error(f"Failed to read secret {secret_id}: {error}")
+            self.logger.error(
+                ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE.format(
+                    secret_id=secret_id, error=error
+                )
+            )
             raise ErrorWithStatus(
-                f"Failed to read secret {secret_id}. Check the unit logs and act accordingly.",
+                ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE.format(secret_id=secret_id),
                 BlockedStatus,
             )
 
