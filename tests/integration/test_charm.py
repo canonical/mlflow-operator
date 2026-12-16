@@ -194,6 +194,16 @@ class _PortForward:
                 )
 
 
+async def _get_application_status(ops_test: OpsTest):
+    """Return the status of the charm's application, as reported by Juju.
+
+    Unlike `Application.status`, which python-libjuju derives locally from the units when the
+    charm does not set any, this is the status that Juju itself derives for the application.
+    """
+    full_status = await ops_test.model.get_status()
+    return full_status.applications[CHARM_NAME].status
+
+
 def _tracking_server_waypoint_principal(namespace: str) -> str:
     """SPIFFE principal of the platform waypoint proxy, for the tracking server restriction.
 
@@ -332,6 +342,10 @@ class TestCharm:
             timeout=600,
         )
         assert unit.workload_status == "blocked"
+        # the unit's status propagates to the application:
+        application_status = await _get_application_status(ops_test)
+        assert application_status.status == "blocked"
+        assert application_status.info == MISSING_ENCRYPTION_PASSPHRASE_STATUS_MESSAGE
 
         # configuring the passphrase in a Juju user secret granted to the charm:
         secret_uri = await ops_test.model.add_secret(
@@ -352,6 +366,7 @@ class TestCharm:
             idle_period=60,
         )
         assert unit.workload_status == "active"
+        assert (await _get_application_status(ops_test)).status == "active"
 
     @pytest.mark.parametrize("container_name", list(CONTAINERS_SECURITY_CONTEXT_MAP.keys()))
     async def test_container_security_context(
