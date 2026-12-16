@@ -1,67 +1,128 @@
-Integrate with Jupyter Notebooks
-==================================
+.. _integrate-jupyter-notebooks:
 
-To run Jupyter Notebooks in Charmed MLflow, JupyterLab must be deployed and a number of configurations made.
+Integrate with Jupyter Notebooks
+================================
+
+This guide explains how to connect a standalone JupyterLab environment to
+Charmed MLflow 2.22 and its MinIO artifact store. JupyterLab can run on the
+same machine as the deployment or on a separate machine.
+
+If you use Charmed Kubeflow Notebooks, follow the
+:ref:`Kubeflow notebook instructions <integrate-mlflow-kubeflow-notebooks>`
+instead. They use PodDefaults to configure the notebook environment.
 
 Requirements
--------------
+------------
 
-- You are deploying Jupyter Notebook and MLflow on a workstation running Ubuntu 20.04 (focal) or later.
-- Your workstation has at least 4 cores, 32GB RAM, and 32GB of disk space available.
-- Your workstation is connected to the internet for downloading the required snaps and charms.
+* A running Charmed MLflow 2.22 deployment, such as the one in
+  :ref:`tutorial_get_started`.
+* Python 3 and network access from JupyterLab to the MLflow tracking server and
+  MinIO. On Ubuntu, install the virtual environment and pip packages with:
 
-Deploy MLflow
--------------
+  .. code-block:: bash
 
-Follow the steps in this tutorial to deploy MLflow on your VM: :ref:`tutorial_get_started`. 
-Confirm that you can now access the MLflow UI on ``http://localhost:31380.``
+     sudo apt update
+     sudo apt install -y python3-venv python3-pip
+* Access to the Juju model to retrieve the MinIO credentials.
 
-Deploy JupyterLab
------------------
+Make the endpoints available
+----------------------------
 
-Install JupyterLab:
+JupyterLab needs network access to both endpoints. The MLflow tracking server
+is exposed on NodePort ``31380``. MinIO listens on port ``9000`` inside the
+cluster.
+
+On the machine running MicroK8s, forward the MinIO service to port ``9000`` on
+the machine's local interface. Keep the command running while using the
+notebook:
 
 .. code-block:: bash
 
-   pip install jupyterlab
+   microk8s kubectl -n kubeflow port-forward --address 127.0.0.1 svc/mlflow-minio 9000:9000
 
-Run JupyterLab:
+If JupyterLab runs on the same machine as MicroK8s, use
+``http://localhost:31380`` for MLflow and ``http://localhost:9000`` for MinIO.
+
+If JupyterLab runs on the host machine outside a Multipass VM, first configure
+SSH access to the VM. On the host, find the IP address of the VM and forward both
+ports:
 
 .. code-block:: bash
 
+   multipass list
+   ssh -N -L 31380:127.0.0.1:31380 -L 9000:127.0.0.1:9000 ubuntu@<VM-IP>
+
+Keep the SSH tunnel and the MinIO port-forward running while using JupyterLab.
+The notebook can then use ``http://localhost:31380`` for MLflow and
+``http://localhost:9000`` for MinIO. If your deployment is not in a Multipass
+VM, create equivalent tunnels to endpoints reachable from the JupyterLab
+machine.
+
+Retrieve the MinIO credentials
+------------------------------
+
+In the Juju model containing MLflow, run:
+
+.. code-block:: bash
+
+   juju run mlflow-server/0 get-minio-credentials
+
+The action returns ``access-key`` and ``secret-access-key``. Keep these
+credentials private.
+
+Configure JupyterLab
+--------------------
+
+Create a Python virtual environment, then install and launch JupyterLab on the
+machine that will run your notebook:
+
+.. code-block:: bash
+
+   python3 -m venv mlflow-venv
+   source mlflow-venv/bin/activate
+   python -m pip install --upgrade pip
+   python -m pip install jupyterlab "mlflow==2.22.4" boto3
    jupyter lab
 
-Access MLflow UI
-----------------
+Create a Python notebook. In a notebook cell, configure the endpoints and enter
+the credentials returned by the Juju action:
 
-Access the MLflow UI:
+.. code-block:: python
 
-.. code-block:: bash
+   import os
+   from getpass import getpass
 
-   mlflow ui
+   os.environ["MLFLOW_TRACKING_URI"] = "http://localhost:31380"
+   os.environ["MLFLOW_S3_ENDPOINT_URL"] = "http://localhost:9000"
+   os.environ["AWS_ACCESS_KEY_ID"] = getpass("MinIO access key: ")
+   os.environ["AWS_SECRET_ACCESS_KEY"] = getpass("MinIO secret access key: ")
 
-Configure MinIO and MLflow
---------------------------
+Do not save credentials in notebook cells or share them with others. They
+remain available to processes running in the notebook environment.
 
-Before you can run your first experiment, there are a couple of things to adjust — the MLflow URI and the MinIO URI. To do this:
+Verify the connection
+---------------------
 
-#. Open a new terminal window connected to the instance you have been using.
+Run this cell to create an experiment, log a parameter and metric, and upload
+an artifact to MinIO:
 
-#. Enter the following command to check the status:
+.. code-block:: python
 
-   .. code-block:: bash
+   from pathlib import Path
 
-      juju status
+   import mlflow
 
-#. Now, go back to the Notebook and update the MLflow URL and MinIO URL as needed.
+   mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
+   mlflow.set_experiment("jupyter-integration-test")
 
-#. Once those are updated, there is one last step you need to do. Return to the terminal and run:
+   artifact = Path("test_artifact.txt")
+   artifact.write_text("Hello from JupyterLab and Charmed MLflow.")
 
-   .. code-block:: bash
+   with mlflow.start_run():
+       mlflow.log_param("source", "jupyterlab")
+       mlflow.log_metric("accuracy", 0.95)
+       mlflow.log_artifact(str(artifact))
 
-      juju run-action mlflow-server/0 get-minio-credentials — wait
-
-   This will display the secret-key and secret-access-key. Be sure to update them in the Notebook as well.
-
-Now, you are ready to run your first experiment. After finalising the run, you can go to the MLflow UI and view the experiment results.
-
+Open the MLflow UI at ``http://localhost:31380/``. The
+``jupyter-integration-test`` experiment should contain the run, parameter,
+metric and ``test_artifact.txt``.

@@ -77,6 +77,8 @@ Set credentials for your Kubeflow deployment:
    juju config dex-auth static-username=admin
    juju config dex-auth static-password=admin
   
+.. _integrate-mlflow-resource-dispatcher:
+
 Deploy Resource dispatcher
 --------------------------
 
@@ -105,6 +107,8 @@ To deploy sorted MLflow models using KServe, create the required relations as fo
    juju integrate kserve-controller:service-accounts resource-dispatcher:service-accounts
    juju integrate kserve-controller:secrets resource-dispatcher:secrets
 
+.. _integrate-mlflow-kubeflow-dashboard:
+
 Integrate MLflow with Kubeflow dashboard
 ----------------------------------------
 
@@ -129,6 +133,8 @@ Now you should see the MLflow tab in the left-hand sidebar of your Kubeflow dash
       
       microk8s kubectl -n kubeflow get svc istio-ingressgateway-workload -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
 
+
+.. _integrate-mlflow-kubeflow-notebooks:
 
 Integrate MLflow with Notebooks
 -------------------------------
@@ -156,6 +162,11 @@ Scroll down to ``Data Volumes -> Advanced options`` and from the ``Configuration
 * Allow access to MinIO.
 * Allow access to MLflow.
 
+The MinIO configuration provides ``AWS_ACCESS_KEY_ID`` and
+``AWS_SECRET_ACCESS_KEY``. The MLflow configuration provides
+``MLFLOW_TRACKING_URI`` and ``MLFLOW_S3_ENDPOINT_URL``. These values are
+injected into the notebook environment by the selected PodDefaults.
+
 Click on ``Launch`` to launch the Notebook server.
 
 .. note:: 
@@ -171,7 +182,8 @@ To ensure that MLflow is accessible, create a new notebook and add a cell with t
    !printenv | grep MLFLOW
 
 Run the cell. 
-This will print out ``MLFLOW_S3_ENDPOINT_URL`` and ``MLFLOW_TRACKING_URI`` variables, confirming MLflow is connected.
+This prints the ``MLFLOW_S3_ENDPOINT_URL`` and ``MLFLOW_TRACKING_URI`` variables
+when they are configured. It does not verify connectivity.
 
 Run MLflow examples
 -------------------
