@@ -27,7 +27,8 @@ def get_user_secret_value(model: Model, secret_id: str, key: str, latest: bool =
     """Return the value that the given user secret holds under the given key.
 
     We need keep the current value of the passphrase until we have ensured that the API keys
-    have been migrated to the new passphrase correctly.
+    have been migrated to the new passphrase correctly. This is done in a charm method separate
+    from this function.
 
     The only exception is a tracked revision with no value under the key, e.g. a secret created
     with a wrong key and then fixed with `juju update-secret`. Such a revision was never usable, so
