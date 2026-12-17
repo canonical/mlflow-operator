@@ -80,5 +80,16 @@ xetex
 xindy
 xml
 yq
+eksctl
+ELB
+IaC
+VPC
+Center
+CNAME
+integrations
+OpenTelemetry
+SSO
+Traefik
+loki
 preconfigured
 hostnames

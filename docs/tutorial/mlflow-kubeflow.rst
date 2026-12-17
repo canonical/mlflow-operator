@@ -13,6 +13,10 @@ Get started with Charmed MLflow and Kubeflow
 
 This tutorial gets you started with Charmed MLflow integrated with `Charmed Kubeflow (CKF) <https://charmed-kubeflow.io/docs>`_.
 
+.. warning::
+
+   This guide deploys an **older** version of Charmed Kubeflow and MLflow, as integration between Charmed Kubeflow and Charmed MLflow 3 hasn't been implemented yet.
+
 Requirements
 -------------
 
