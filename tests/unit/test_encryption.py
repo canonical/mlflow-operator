@@ -15,7 +15,7 @@ from charmed_kubeflow_chisme.pebble import update_layer
 from ops.model import BlockedStatus, ModelError, SecretNotFoundError, WaitingStatus
 from ops.testing import ExecArgs, ExecResult, Harness
 
-from charm import DEFAULT_KEK_PASSPHRASE, ENCRYPTION_CHECK_SOURCE_PATH, MlflowCharm
+from charm import MlflowCharm
 from utils import SecretKeyMissingError, SecretNotGrantedError
 
 CHARM_NAME = "mlflow-server"
@@ -50,6 +50,24 @@ EXPECTED_MISSING_CONFIG_LOG_MESSAGE = (
 PEER_RELATION_NAME = "mlflow-peers"
 KEK_VERSION_PEER_DATA_KEY = "kek-version"
 ROTATE_KEK_COMMAND = ["mlflow", "crypto", "rotate-kek"]
+ENCRYPTION_CHECK_SCRIPT = Path("src/encryption_check.py").read_text()
+# MLflow's default passphrase, as per:
+# https://github.com/mlflow/mlflow/blob/v3.15.1/mlflow/utils/crypto.py#L30
+DEFAULT_KEK_PASSPHRASE = "mlflow-default-kek-passphrase-for-development-only"
+EXPECTED_PEER_RELATION_MISSING_STATUS_MESSAGE = "Waiting for mlflow-peers relation"
+EXPECTED_ROTATION_FAILED_STATUS_MESSAGE = (
+    "Failed to rotate the encryption passphrase. Check the unit logs and act accordingly."
+)
+EXPECTED_ROTATION_FAILED_LOG_MESSAGE = (
+    "Migrating the stored API keys to the new encryption passphrase ('mlflow crypto rotate-kek') "
+    "failed with exit code 1, so nothing was changed. Make sure that the database is reachable "
+    "and that the current passphrase is the one the stored API keys are encrypted with."
+)
+EXPECTED_CHECK_FAILED_STATUS_MESSAGE = "Could not check the stored API keys; will retry."
+EXPECTED_CHECK_FAILED_LOG_MESSAGE = (
+    "Could not check the API keys stored by MLflow (e.g. as the database is not reachable yet): "
+    "exit code 1"
+)
 
 
 def add_encryption_passphrase_secret(harness: Harness, content: dict) -> str:
@@ -207,7 +225,9 @@ class TestEncryption:
         with pytest.raises(ErrorWithStatus) as exc_info:
             harness.charm._get_peer_relation()
 
-        assert exc_info.value.status == WaitingStatus(f"Waiting for {PEER_RELATION_NAME} relation")
+        assert exc_info.value.status == WaitingStatus(
+            EXPECTED_PEER_RELATION_MISSING_STATUS_MESSAGE
+        )
 
     def test_peer_relation_created_reconciles(self, harness: Harness):
         """The creation of the peer relation triggers the reconcile."""
@@ -281,13 +301,13 @@ class TestEncryption:
         with caplog.at_level(logging.ERROR), pytest.raises(ErrorWithStatus) as exc_info:
             harness.charm._rotate_encryption_passphrase("old-passphrase", 1)
 
-        assert exc_info.value.status_type is BlockedStatus
+        assert exc_info.value.status == BlockedStatus(EXPECTED_ROTATION_FAILED_STATUS_MESSAGE)
         container = harness.charm.container
         assert container.get_service(PEBBLE_SERVICE_NAME).is_running()
         environment = container.get_plan().services[PEBBLE_SERVICE_NAME].environment
         assert environment["MLFLOW_CRYPTO_KEK_PASSPHRASE"] == "old-passphrase"
         assert environment["MLFLOW_CRYPTO_KEK_VERSION"] == "1"
-        assert "exit code 1" in caplog.text
+        assert EXPECTED_ROTATION_FAILED_LOG_MESSAGE in caplog.text
         assert BACKEND_STORE_URI not in caplog.text
 
     @pytest.mark.usefixtures("pending_rotation")
@@ -300,7 +320,9 @@ class TestEncryption:
         with pytest.raises(ErrorWithStatus) as exc_info:
             harness.charm._rotate_encryption_passphrase("old-passphrase", 1)
 
-        assert exc_info.value.status == WaitingStatus(f"Waiting for {PEER_RELATION_NAME} relation")
+        assert exc_info.value.status == WaitingStatus(
+            EXPECTED_PEER_RELATION_MISSING_STATUS_MESSAGE
+        )
         assert harness.charm.container.get_service(PEBBLE_SERVICE_NAME).is_running()
 
     def test_check_stored_api_keys_passes_passphrases_via_environment(
@@ -317,7 +339,7 @@ class TestEncryption:
 
         harness.handle_exec(
             WORKLOAD_CONTAINER_NAME,
-            ["python3", "-c", Path(ENCRYPTION_CHECK_SOURCE_PATH).read_text()],
+            ["python3", "-c", ENCRYPTION_CHECK_SCRIPT],
             handler=check,
         )
         passphrases = {"current": "old-passphrase", "new": "new-passphrase"}
@@ -326,7 +348,7 @@ class TestEncryption:
 
         assert result == {"versions": [2], "decrypting": ["current"]}
         [args] = checks
-        assert args.command == ["python3", "-c", Path(ENCRYPTION_CHECK_SOURCE_PATH).read_text()]
+        assert args.command == ["python3", "-c", ENCRYPTION_CHECK_SCRIPT]
         assert args.environment == {
             "MLFLOW_BACKEND_STORE_URI": BACKEND_STORE_URI,
             "PASSPHRASES": json.dumps(passphrases),
@@ -340,15 +362,15 @@ class TestEncryption:
         harness.begin()
         harness.handle_exec(
             WORKLOAD_CONTAINER_NAME,
-            ["python3", "-c", Path(ENCRYPTION_CHECK_SOURCE_PATH).read_text()],
+            ["python3", "-c", ENCRYPTION_CHECK_SCRIPT],
             result=ExecResult(exit_code=1, stderr=f"Failed to connect to {BACKEND_STORE_URI}"),
         )
 
         with caplog.at_level(logging.WARNING), pytest.raises(ErrorWithStatus) as exc_info:
             harness.charm._check_stored_api_keys({"current": "old-passphrase"})
 
-        assert exc_info.value.status_type is WaitingStatus
-        assert "exit code 1" in caplog.text
+        assert exc_info.value.status == WaitingStatus(EXPECTED_CHECK_FAILED_STATUS_MESSAGE)
+        assert EXPECTED_CHECK_FAILED_LOG_MESSAGE in caplog.text
         assert BACKEND_STORE_URI not in caplog.text
 
     def test_reconcile_encryption_passphrase_skips_check_when_nothing_changed(
@@ -455,19 +477,29 @@ class TestEncryption:
         [
             (
                 {"versions": [1], "decrypting": []},
-                "Stored API keys cannot be decrypted",
-                "the passphrase that was in use when the backup was taken",
+                "Stored API keys cannot be decrypted with the configured passphrase. Check the "
+                "unit logs and act accordingly.",
+                "None of the passphrases decrypts the API keys stored by MLflow: neither the one "
+                "in use, nor the latest one in the secret, nor MLflow's default one. This can "
+                "happen after restoring the database from a backup: update the secret with the "
+                "passphrase that was in use when the backup was taken.",
             ),
             (
                 {"versions": [1, 2], "decrypting": []},
-                "Stored API keys have several KEK versions",
-                "several KEK versions ([1, 2])",
+                "Stored API keys have several KEK versions. Check the unit logs and act "
+                "accordingly.",
+                "The API keys stored by MLflow have several KEK versions ([1, 2]), which does "
+                "not happen in regular operation and which the charm cannot handle.",
             ),
             (
                 {"versions": [1], "decrypting": ["default"]},
-                "Stored API keys use MLflow's default passphrase",
-                f"first update the secret with MLflow's default passphrase "
-                f"('{DEFAULT_KEK_PASSPHRASE}')",
+                "Stored API keys use MLflow's default passphrase. Check the unit logs and act "
+                "accordingly.",
+                "The API keys stored by MLflow are encrypted with MLflow's default passphrase, "
+                "e.g. as they were stored before the charm managed the passphrase. To migrate "
+                "them to your passphrase, first update the secret with MLflow's default "
+                f"passphrase ('{DEFAULT_KEK_PASSPHRASE}'), wait for the unit to be active, and "
+                "then update the secret with your passphrase.",
             ),
         ],
         ids=["no-passphrase-decrypting", "several-kek-versions", "default-passphrase-decrypting"],
@@ -498,8 +530,7 @@ class TestEncryption:
         ):
             harness.charm._reconcile_encryption_passphrase()
 
-        assert exc_info.value.status_type is BlockedStatus
-        assert expected_message in exc_info.value.status.message
+        assert exc_info.value.status == BlockedStatus(expected_message)
         assert expected_log in caplog.text
         rotate.assert_not_called()
         switch.assert_not_called()
