@@ -40,13 +40,12 @@ class SecretKeyMissingError(UserSecretError):
 def get_user_secret_value(model: Model, secret_id: str, key: str, latest: bool = False) -> str:
     """Return the value that the given user secret holds under the given key.
 
-    We need to keep the current value of the passphrase until we have ensured that the API keys
-    have been migrated to the new passphrase correctly. This is done in a charm method separate
-    from this function.
+    By default, the value is read from the revision tracked by the unit, so the unit keeps seeing
+    the same value until it moves to a newer revision.
 
-    The only exception is a tracked revision with no value under the key, e.g. a secret created
-    with a wrong key and then fixed with `juju update-secret`. Such a revision was never usable, so
-    the function switches to the latest revision instead.
+    Side effect: if the tracked revision holds no value under the key (e.g. a secret created with
+    a wrong key and then fixed with `juju update-secret`), the unit's tracked revision is moved to
+    the latest one (`get_content(refresh=True)`).
 
     Args:
         model: The charm's model.

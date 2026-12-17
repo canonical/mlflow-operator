@@ -982,6 +982,10 @@ class MlflowCharm(CharmBase):
         The passphrase is read from the Juju user secret that the `encryption-passphrase` config
         option points to, which the user creates and grants to the charm.
 
+        The charm must keep using the current passphrase until it has ensured that the stored API
+        keys have been migrated to the new one, so by default the revision tracked by the unit is
+        read and the unit only moves to the latest revision once the migration is done.
+
         Args:
             latest: Whether to read the passphrase from the latest revision of the secret instead
                 of the one in use.
