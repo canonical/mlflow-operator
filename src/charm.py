@@ -63,12 +63,13 @@ from lightkube.generic_resource import GenericNamespacedResource, create_namespa
 from lightkube.models.core_v1 import ServicePort
 from lightkube.models.meta_v1 import ObjectMeta
 from object_storage import S3Requirer
-from ops import SecretNotFoundError, main
+from ops import ModelError, SecretNotFoundError, main
 from ops.charm import CharmBase
 from ops.model import ActiveStatus, BlockedStatus, MaintenanceStatus, WaitingStatus
 from ops.pebble import ExecError, Layer
 
 from services.s3 import S3BucketWrapper
+from utils import SecretKeyMissingError, SecretNotGrantedError, get_user_secret_value
 
 INGRESS_RELATION_NAME = "istio-ingress-route"
 # TODO: parametrize as per https://github.com/canonical/mlflow-operator/issues/521
@@ -152,6 +153,32 @@ AUTH_SECRET_LABEL = "mlflow-auth-credentials"
 # label of the application-scoped Juju secret holding the auto-generated credentials of the
 # read-only metrics reader user, used by the Prometheus exporter:
 AUTH_METRICS_SECRET_LABEL = "mlflow-metrics-auth-credentials"
+
+# config option for the Juju user secret that holds the passphrase, with which MLflow encrypts
+# the API keys it stores (e.g. of LLM providers), and the key under which the secret holds it:
+ENCRYPTION_PASSPHRASE_CONFIG_OPTION = "encryption-passphrase"
+ENCRYPTION_PASSPHRASE_SECRET_KEY = "passphrase"
+ENCRYPTION_PASSPHRASE_REQUIRED_STATUS_MESSAGE = (
+    f"Missing {ENCRYPTION_PASSPHRASE_CONFIG_OPTION} config"
+)
+ENCRYPTION_PASSPHRASE_REQUIRED_LOG_MESSAGE = (
+    f"Config '{ENCRYPTION_PASSPHRASE_CONFIG_OPTION}' is not set. Set it to the URI of a Juju "
+    "secret granted to this application and holding the passphrase under the "
+    f"'{ENCRYPTION_PASSPHRASE_SECRET_KEY}' key."
+)
+# messages for when the secret cannot provide the passphrase, to fill in with `str.format`:
+ENCRYPTION_PASSPHRASE_SECRET_NOT_FOUND_STATUS_MESSAGE = "Secret {secret_id} not found"
+ENCRYPTION_PASSPHRASE_SECRET_NOT_GRANTED_STATUS_MESSAGE = (
+    "Secret {secret_id} not granted, run: juju grant-secret {secret_id} {app_name}"
+)
+ENCRYPTION_PASSPHRASE_SECRET_KEY_MISSING_STATUS_MESSAGE = (
+    f"Secret {{secret_id}} has no '{ENCRYPTION_PASSPHRASE_SECRET_KEY}' key"
+)
+ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE = (
+    "Failed to read secret {secret_id}. Check the unit logs and act accordingly."
+)
+ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE = "Failed to read secret {secret_id}: {error}"
+
 S3_RELATION_NAME = "s3-credentials"
 
 RELATION_ENDPOINT_FOR_BACKEND_STORE_DB = "relational-db"
@@ -213,6 +240,7 @@ class MlflowCharm(CharmBase):
         self._create_service()
 
         self.framework.observe(self.on.update_status, self._on_event)
+        self.framework.observe(self.on.secret_changed, self._on_event)
         self.framework.observe(self.backend_store_database.on.database_created, self._on_event)
         self.framework.observe(self.backend_store_database.on.endpoints_changed, self._on_event)
         self.framework.observe(
@@ -829,6 +857,7 @@ class MlflowCharm(CharmBase):
             artifact_store_data = self._get_artifact_store_data()
             backend_store_uri = self._get_backend_store_uri()
             auth_secrets = self._get_or_create_auth_secrets()
+            encryption_passphrase = self._get_encryption_passphrase()
         except ErrorWithStatus as error:
             self.logger.error("Failed to generate container configuration.")
             raise error
@@ -852,6 +881,9 @@ class MlflowCharm(CharmBase):
             "MLFLOW_AUTH_CONFIG_PATH": AUTH_CONFIG_CONTAINER_PATH,
             # static and identical across replicas, required by the auth app for CSRF/session:
             "MLFLOW_FLASK_SERVER_SECRET_KEY": auth_secrets["flask_secret_key"],
+            # passphrase MLflow encrypts the API keys it stores with, instead of the default one
+            # hardcoded upstream:
+            "MLFLOW_CRYPTO_KEK_PASSPHRASE": encryption_passphrase,
             # trusted user-ID header the custom authentication logic reads to map requests to users:
             "IDENTITY_HEADER_NAME": self.model.config["identity_header_name"],
             # identity aliases (JSON) read by the tracking server's custom authentication logic,
@@ -943,6 +975,64 @@ class MlflowCharm(CharmBase):
             "username": MLFLOW_METRICS_READER_USERNAME,
             "password": content["metrics-password"],
         }
+
+    def _get_encryption_passphrase(self, latest: bool = False) -> str:
+        """Return the passphrase MLflow encrypts the API keys it stores with.
+
+        The passphrase is read from the Juju user secret that the `encryption-passphrase` config
+        option points to, which the user creates and grants to the charm.
+
+        The charm must keep using the current passphrase until it has ensured that the stored API
+        keys have been migrated to the new one, so by default the revision tracked by the unit is
+        read and the unit only moves to the latest revision once the migration is done.
+
+        Args:
+            latest: Whether to read the passphrase from the latest revision of the secret instead
+                of the one in use.
+
+        Raises:
+            ErrorWithStatus(..., Blocked) when the passphrase is not available, as the config
+            option is unset or the secret does not exist, is not granted, cannot be read or holds
+            no passphrase.
+        """
+        secret_id = self.model.config.get(ENCRYPTION_PASSPHRASE_CONFIG_OPTION)
+        if not secret_id:
+            self.logger.error(ENCRYPTION_PASSPHRASE_REQUIRED_LOG_MESSAGE)
+            raise ErrorWithStatus(ENCRYPTION_PASSPHRASE_REQUIRED_STATUS_MESSAGE, BlockedStatus)
+
+        try:
+            return get_user_secret_value(
+                self.model, secret_id, ENCRYPTION_PASSPHRASE_SECRET_KEY, latest=latest
+            )
+        except SecretNotFoundError:
+            raise ErrorWithStatus(
+                ENCRYPTION_PASSPHRASE_SECRET_NOT_FOUND_STATUS_MESSAGE.format(secret_id=secret_id),
+                BlockedStatus,
+            )
+        except SecretNotGrantedError:
+            raise ErrorWithStatus(
+                ENCRYPTION_PASSPHRASE_SECRET_NOT_GRANTED_STATUS_MESSAGE.format(
+                    secret_id=secret_id, app_name=self.app.name
+                ),
+                BlockedStatus,
+            )
+        except SecretKeyMissingError:
+            raise ErrorWithStatus(
+                ENCRYPTION_PASSPHRASE_SECRET_KEY_MISSING_STATUS_MESSAGE.format(
+                    secret_id=secret_id
+                ),
+                BlockedStatus,
+            )
+        except ModelError as error:
+            self.logger.error(
+                ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE.format(
+                    secret_id=secret_id, error=error
+                )
+            )
+            raise ErrorWithStatus(
+                ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE.format(secret_id=secret_id),
+                BlockedStatus,
+            )
 
     def _get_identity_aliases(self) -> dict[str, str]:
         """Return the validated flat ``{secondary-identity: primary-identity}`` alias map.

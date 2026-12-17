@@ -122,6 +122,7 @@ AUTH_SECRETS = {
     "flask_secret_key": EXPECTED_FLASK_SECRET_KEY,
     "admin_password": EXPECTED_ADMIN_PASSWORD,
 }
+EXPECTED_ENCRYPTION_PASSPHRASE = "test-encryption-passphrase"
 EXPECTED_COMMON_ENVIRONMENT = {
     "AWS_ACCESS_KEY_ID": OBJECT_STORAGE_DATA_NORMALIZED["access_key"],
     "AWS_SECRET_ACCESS_KEY": OBJECT_STORAGE_DATA_NORMALIZED["secret_key"],
@@ -129,6 +130,7 @@ EXPECTED_COMMON_ENVIRONMENT = {
     "IDENTITY_HEADER_NAME": "kubeflow-userid",
     "MLFLOW_AUTH_CONFIG_PATH": "/var/lib/pebble/default/auth/basic_auth.ini",
     "MLFLOW_BACKEND_STORE_URI": "postgresql://username:lorem-ipsum@host:port/mlflow",
+    "MLFLOW_CRYPTO_KEK_PASSPHRASE": EXPECTED_ENCRYPTION_PASSPHRASE,
     "MLFLOW_ENABLE_WORKSPACES": "true",
     "MLFLOW_EXPOSE_PROMETHEUS": EXPECTED_SERVER_METRICS_PATH,
     "MLFLOW_FLASK_SERVER_SECRET_KEY": EXPECTED_FLASK_SECRET_KEY,
@@ -177,49 +179,12 @@ RELATION_ENDPOINT_FOR_SERVICE_MESH = "service-mesh"
 RELATION_ENDPOINT_FOR_BACKEND_STORE_DB = "relational-db"
 
 
-@pytest.fixture(scope="function")
-def harness() -> Harness:
-    """Create and return Harness for testing."""
-
-    harness = Harness(MlflowCharm)
-
-    harness.set_model_name(MODEL_NAME)
-
-    harness.set_leader(True)
-
-    harness.set_can_connect(WORKLOAD_CONTAINER_NAME, True)
-    harness.set_can_connect(EXPORTER_CONTAINER_NAME, True)
-
-    # registering a default no-op handler for any `python3 ...` command executed in the
-    # mlflow-server workload container:
-    harness.handle_exec(WORKLOAD_CONTAINER_NAME, ["python3"], result=0)
-    # NOTE: several reconcile paths shell out some Python script execution on the workload via
-    # `container.exec(["python3", "-c", <snippet>, backend_store_uri])`, such as
-    # `_is_database_schema_out_of_date`, and without this registered handler, the Harness would
-    # raise on the first such exec, while this makes those paths succeed by default (exit code
-    # 0, empty stdout/stderr) - and then tests that need to assert on the exec call, or to simulate
-    # a failure, replace `harness.charm.container.exec` with their own MagicMock, which takes
-    # precedence over this handler
-
-    return harness
-
-
 @pytest.fixture
 def on_event_step_mocks() -> Iterator[dict[str, MagicMock]]:
     """Fixture to mock all on-event reconcile steps in the charm."""
     mocks = {step: MagicMock() for step in ON_EVENT_STEPS}
     with patch.multiple("charm.MlflowCharm", **mocks):
         yield mocks
-
-
-@pytest.fixture(autouse=True)
-def _patch_kubernetes_service_patch():
-    """Stub out the lightkube-backed KubernetesServicePatch for every test in this module."""
-    with patch(
-        "charm.KubernetesServicePatch",
-        lambda x, y, service_name, service_type, refresh_event: None,
-    ):
-        yield
 
 
 def add_relation(harness: Harness, relation_endpoint: str) -> tuple[int, str]:
@@ -542,6 +507,10 @@ class TestCharm:
         "charm.MlflowCharm._get_backend_store_db_data", lambda *args, **kw: BACKEND_STORE_DB_DATA
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
+    @patch(
+        "charm.MlflowCharm._get_encryption_passphrase",
+        lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
+    )
     @patch("charm.MlflowCharm._get_artifact_store_data")
     @pytest.mark.parametrize(
         "serve_artifacts, tls_ca_chain, region, expected_environment",
@@ -601,6 +570,10 @@ class TestCharm:
         "charm.MlflowCharm._get_backend_store_db_data", lambda *args, **kw: BACKEND_STORE_DB_DATA
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
+    @patch(
+        "charm.MlflowCharm._get_encryption_passphrase",
+        lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
+    )
     @patch("charm.MlflowCharm._get_artifact_store_data")
     @pytest.mark.parametrize(
         "serve_artifacts, tls_ca_chain, expected_base_environment",
@@ -711,6 +684,10 @@ class TestCharm:
         "charm.MlflowCharm._get_backend_store_db_data", lambda *args, **kw: BACKEND_STORE_DB_DATA
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
+    @patch(
+        "charm.MlflowCharm._get_encryption_passphrase",
+        lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
+    )
     @patch("charm.MlflowCharm._get_artifact_store_data")
     def test_generate_environment_includes_identity_aliases(
         self, mock_get_artifact_store_data, harness: Harness

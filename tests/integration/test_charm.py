@@ -12,6 +12,7 @@ import subprocess
 import time
 from pathlib import Path
 from random import choices
+from secrets import token_urlsafe
 from string import ascii_lowercase
 from uuid import uuid4
 
@@ -80,6 +81,16 @@ AMBIENT_DATAPLANE_MODE_LABEL = {"istio.io/dataplane-mode": "ambient"}
 MISSING_S3_CREDENTIALS_STATUS_MESSAGE = (
     f"Missing {S3_RELATION_NAME} relation. Please relate to `{S3_RELATION_NAME}`."
 )
+# the Juju user secret holding the passphrase that MLflow encrypts the API keys it stores with,
+# which the charm requires via its config option:
+ENCRYPTION_PASSPHRASE_SECRET_NAME = "mlflow-encryption-passphrase"
+ENCRYPTION_PASSPHRASE_SECRET_KEY = "passphrase"
+ENCRYPTION_PASSPHRASE_CONFIG_OPTION = "encryption-passphrase"
+MISSING_ENCRYPTION_PASSPHRASE_STATUS_MESSAGE = (
+    f"Missing {ENCRYPTION_PASSPHRASE_CONFIG_OPTION} config"
+)
+# the passphrase in the secret:
+ENCRYPTION_PASSPHRASE = token_urlsafe(32)
 
 
 # A second istio-ingress-k8s instance used to verify multiple-ingress support.
@@ -181,6 +192,16 @@ class _PortForward:
                 raise ConnectionError(
                     f"port-forward to svc/{self._charm_name}:{self._port} was not ready in time"
                 )
+
+
+async def _get_application_status(ops_test: OpsTest):
+    """Return the status of the charm's application, as reported by Juju.
+
+    Unlike `Application.status`, which python-libjuju derives locally from the units when the
+    charm does not set any, this is the status that Juju itself derives for the application.
+    """
+    full_status = await ops_test.model.get_status()
+    return full_status.applications[CHARM_NAME].status
 
 
 def _tracking_server_waypoint_principal(namespace: str) -> str:
@@ -291,6 +312,8 @@ class TestCharm:
 
     @pytest.mark.abort_on_fail
     async def test_add_s3_and_db_relation_expect_active(self, ops_test: OpsTest):
+        """With S3 and the database related, the charm still requires the encryption passphrase,
+        and gets active once it is configured."""
         await deploy_and_assert_s3_integrator(
             ops_test.model, add_ca_chain=True, s3_integrator=S3_INTEGRATOR
         )
@@ -313,6 +336,27 @@ class TestCharm:
         )
         await ops_test.model.integrate(POSTGRESQL_K8S.charm, CHARM_NAME)
 
+        unit = ops_test.model.applications[CHARM_NAME].units[0]
+        await ops_test.model.block_until(
+            lambda: unit.workload_status_message == MISSING_ENCRYPTION_PASSPHRASE_STATUS_MESSAGE,
+            timeout=600,
+        )
+        assert unit.workload_status == "blocked"
+        # the unit's status propagates to the application:
+        application_status = await _get_application_status(ops_test)
+        assert application_status.status == "blocked"
+        assert application_status.info == MISSING_ENCRYPTION_PASSPHRASE_STATUS_MESSAGE
+
+        # configuring the passphrase in a Juju user secret granted to the charm:
+        secret_uri = await ops_test.model.add_secret(
+            name=ENCRYPTION_PASSPHRASE_SECRET_NAME,
+            data_args=[f"{ENCRYPTION_PASSPHRASE_SECRET_KEY}={ENCRYPTION_PASSPHRASE}"],
+        )
+        await ops_test.model.grant_secret(ENCRYPTION_PASSPHRASE_SECRET_NAME, CHARM_NAME)
+        await ops_test.model.applications[CHARM_NAME].set_config(
+            {ENCRYPTION_PASSPHRASE_CONFIG_OPTION: secret_uri}
+        )
+
         await ops_test.model.wait_for_idle(
             apps=[CHARM_NAME],
             status="active",
@@ -321,7 +365,8 @@ class TestCharm:
             timeout=600,
             idle_period=60,
         )
-        assert ops_test.model.applications[CHARM_NAME].units[0].workload_status == "active"
+        assert unit.workload_status == "active"
+        assert (await _get_application_status(ops_test)).status == "active"
 
     @pytest.mark.parametrize("container_name", list(CONTAINERS_SECURITY_CONTEXT_MAP.keys()))
     async def test_container_security_context(
