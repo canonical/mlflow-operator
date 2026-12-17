@@ -72,6 +72,9 @@ def get_user_secret_value(model: Model, secret_id: str, key: str, latest: bool =
     except SecretNotFoundError:
         raise
     except ModelError as error:
+        # NOTE: Juju offers no dedicated error for this, so we match on its error wording
+        # ("ERROR permission denied"), checked against Juju 3.6. If Juju changes the message,
+        # update this check and the unit tests that rely on it.
         if "permission denied" in str(error).lower():
             raise SecretNotGrantedError(secret_id) from error
         raise
