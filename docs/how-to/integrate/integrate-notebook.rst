@@ -6,7 +6,7 @@ To run Jupyter Notebooks in Charmed MLflow, JupyterLab must be deployed and a nu
 Requirements
 -------------
 
-- You are deploying Jupyter Notebook and MLflow on a workstation running Ubuntu 20.04 (focal) or later.
+- You are deploying Jupyter Notebook and MLflow on a workstation running Ubuntu 20.04 LTS (Focal Fossa) or later.
 - Your workstation has at least 4 cores, 32GB RAM, and 32GB of disk space available.
 - Your workstation is connected to the internet for downloading the required snaps and charms.
 

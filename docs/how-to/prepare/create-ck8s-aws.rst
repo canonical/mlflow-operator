@@ -8,7 +8,7 @@ This how-to guide explains how to create and configure a Charmed Kubernetes (CK8
 Requirements
 ------------
 
-- A local machine with Ubuntu 22.04 or later.
+- A local machine with Ubuntu 22.04 LTS or later.
 - An AWS account (`How to create an AWS account <https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-creating.html>`_).
 
 Install and set up AWS CLI

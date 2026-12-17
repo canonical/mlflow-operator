@@ -25,6 +25,7 @@ github
 GPG
 grafana
 gyre
+hostnames
 https
 html
 io
@@ -48,6 +49,7 @@ mysql
 ons
 otf
 plantuml
+preconfigured
 PNG
 Pygments
 QEMU
@@ -80,3 +82,4 @@ xetex
 xindy
 xml
 yq
+CIDR

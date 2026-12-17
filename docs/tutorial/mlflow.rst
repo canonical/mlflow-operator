@@ -5,14 +5,14 @@ Get started with Charmed MLflow
 
 This guide describes how you can get started with Charmed MLflow, from deploying to accessing it. It is intended for system administrators and end users.
 
-Charmed MLflow is a `charm bundle <https://canonical-juju.readthedocs-hosted.com/latest/reference/bundle>`_ that facilitates a quick deployment of 
+Charmed MLflow is a `charm bundle <https://canonical.com/juju/docs/juju-cli/3.6/reference/bundle/>`_ that facilitates a quick deployment of 
 `MLflow <https://mlflow.org/>`_, an open-source platform, used for managing machine learning workflows,
 including experiment tracking, model registry, model management and code reproducibility.
 
 Requirements
 -------------
 
-* Ubuntu 22.04 or later.
+* Ubuntu 22.04 LTS or later.
 * A host machine with at least 50GB of disk space available.
 
 Install and configure dependencies 
