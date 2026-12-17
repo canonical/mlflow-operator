@@ -80,3 +80,4 @@ xetex
 xindy
 xml
 yq
+CIDR
