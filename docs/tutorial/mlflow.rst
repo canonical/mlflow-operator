@@ -12,7 +12,7 @@ including experiment tracking, model registry, model management and code reprodu
 Requirements
 -------------
 
-* Ubuntu 22.04 or later.
+* Ubuntu 22.04 LTS or later.
 * A host machine with at least 50GB of disk space available.
 
 Install and configure dependencies 

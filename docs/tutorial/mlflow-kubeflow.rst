@@ -18,7 +18,7 @@ Requirements
 
 This guide assumes you are deploying Kubeflow and MLflow on a public cloud Virtual Machine (VM) with the following specifications:
 
-- Runs Ubuntu 22.04 or later.
+- Runs Ubuntu 22.04 LTS or later.
 - Has at least 4 cores, 32GB RAM and 200GB of disk space available.
 
 Your machine should also have an SSH tunnel open to the VM with port forwarding and a SOCKS proxy. 
