@@ -183,6 +183,7 @@ ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE = "Failed to read secret {se
 # it stores the version of the key encryption key (KEK) that MLflow derives from the passphrase:
 PEER_RELATION_NAME = "mlflow-peers"
 KEK_VERSION_PEER_DATA_KEY = "kek-version"
+PEER_RELATION_MISSING_STATUS_MESSAGE = f"Waiting for {PEER_RELATION_NAME} relation"
 # KEK version that MLflow uses when MLFLOW_CRYPTO_KEK_VERSION is not set, as per:
 # https://github.com/mlflow/mlflow/blob/v3.15.1/mlflow/utils/crypto.py#L162-L163
 DEFAULT_KEK_VERSION = 1
@@ -192,6 +193,51 @@ DEFAULT_KEK_PASSPHRASE = "mlflow-default-kek-passphrase-for-development-only"
 # read-only check run in the tracking server's container to find the KEK versions of the API keys
 # stored by MLflow and which passphrases decrypt them:
 ENCRYPTION_CHECK_SOURCE_PATH = "src/encryption_check.py"
+
+# messages for the rotation of the passphrase and the check of the stored API keys, to fill in
+# with `str.format` where they have placeholders:
+ENCRYPTION_PASSPHRASE_ROTATION_STATUS_MESSAGE = (
+    "Rotating the encryption passphrase, the tracking server is stopped"
+)
+ENCRYPTION_PASSPHRASE_ROTATION_FAILED_STATUS_MESSAGE = (
+    "Failed to rotate the encryption passphrase. Check the unit logs and act accordingly."
+)
+ENCRYPTION_PASSPHRASE_ROTATION_FAILED_LOG_MESSAGE = (
+    "Migrating the stored API keys to the new encryption passphrase ('mlflow crypto rotate-kek') "
+    "failed with exit code {exit_code}, so nothing was changed. Make sure that the database is "
+    "reachable and that the current passphrase is the one the stored API keys are encrypted with."
+)
+STORED_API_KEYS_CHECK_FAILED_STATUS_MESSAGE = "Could not check the stored API keys; will retry."
+STORED_API_KEYS_CHECK_FAILED_LOG_MESSAGE = (
+    "Could not check the API keys stored by MLflow (e.g. as the database is not reachable yet): "
+    "exit code {exit_code}"
+)
+STORED_API_KEYS_SEVERAL_KEK_VERSIONS_STATUS_MESSAGE = (
+    "Stored API keys have several KEK versions. Check the unit logs and act accordingly."
+)
+STORED_API_KEYS_SEVERAL_KEK_VERSIONS_LOG_MESSAGE = (
+    "The API keys stored by MLflow have several KEK versions ({versions}), which does not happen "
+    "in regular operation and which the charm cannot handle."
+)
+STORED_API_KEYS_DEFAULT_PASSPHRASE_STATUS_MESSAGE = (
+    "Stored API keys use MLflow's default passphrase. Check the unit logs and act accordingly."
+)
+STORED_API_KEYS_DEFAULT_PASSPHRASE_LOG_MESSAGE = (
+    "The API keys stored by MLflow are encrypted with MLflow's default passphrase, e.g. as they "
+    "were stored before the charm managed the passphrase. To migrate them to your passphrase, "
+    f"first update the secret with MLflow's default passphrase ('{DEFAULT_KEK_PASSPHRASE}'), "
+    "wait for the unit to be active, and then update the secret with your passphrase."
+)
+STORED_API_KEYS_UNDECRYPTABLE_STATUS_MESSAGE = (
+    "Stored API keys cannot be decrypted with the configured passphrase. Check the unit logs and "
+    "act accordingly."
+)
+STORED_API_KEYS_UNDECRYPTABLE_LOG_MESSAGE = (
+    "None of the passphrases decrypts the API keys stored by MLflow: neither the one in use, nor "
+    "the latest one in the secret, nor MLflow's default one. This can happen after restoring the "
+    "database from a backup: update the secret with the passphrase that was in use when the "
+    "backup was taken."
+)
 
 S3_RELATION_NAME = "s3-credentials"
 
@@ -1069,7 +1115,7 @@ class MlflowCharm(CharmBase):
         """
         relation = self.model.get_relation(PEER_RELATION_NAME)
         if not relation:
-            raise ErrorWithStatus(f"Waiting for {PEER_RELATION_NAME} relation", WaitingStatus)
+            raise ErrorWithStatus(PEER_RELATION_MISSING_STATUS_MESSAGE, WaitingStatus)
         return relation
 
     def _get_stored_kek_version(self) -> Optional[int]:
@@ -1132,9 +1178,7 @@ class MlflowCharm(CharmBase):
         backend_store_uri = self._get_backend_store_uri()
         self._get_peer_relation()
 
-        self.unit.status = MaintenanceStatus(
-            "Rotating the encryption passphrase, the tracking server is stopped"
-        )
+        self.unit.status = MaintenanceStatus(ENCRYPTION_PASSPHRASE_ROTATION_STATUS_MESSAGE)
         services = self.container.get_services()
         if self._container_name in services and services[self._container_name].is_running():
             self.container.stop(self._container_name)
@@ -1189,15 +1233,10 @@ class MlflowCharm(CharmBase):
             # NOTE: the command's output is deliberately NOT logged, as it can embed the backend
             # store URI (and thus database credentials):
             self.logger.error(
-                "Migrating the stored API keys to the new encryption passphrase ('mlflow crypto "
-                f"rotate-kek') failed with exit code {error.exit_code}, so nothing was changed. "
-                "Make sure that the database is reachable and that the current passphrase is the "
-                "one the stored API keys are encrypted with."
+                ENCRYPTION_PASSPHRASE_ROTATION_FAILED_LOG_MESSAGE.format(exit_code=error.exit_code)
             )
             raise ErrorWithStatus(
-                "Failed to rotate the encryption passphrase. Check the unit logs and act "
-                "accordingly.",
-                BlockedStatus,
+                ENCRYPTION_PASSPHRASE_ROTATION_FAILED_STATUS_MESSAGE, BlockedStatus
             )
 
     def _switch_to_latest_encryption_passphrase(self, kek_version: int) -> None:
@@ -1238,12 +1277,9 @@ class MlflowCharm(CharmBase):
             stdout, _ = process.wait_output()
         except ExecError as error:
             self.logger.warning(
-                "Could not check the API keys stored by MLflow (e.g. as the database is not "
-                f"reachable yet): exit code {error.exit_code}"
+                STORED_API_KEYS_CHECK_FAILED_LOG_MESSAGE.format(exit_code=error.exit_code)
             )
-            raise ErrorWithStatus(
-                "Could not check the stored API keys; will retry.", WaitingStatus
-            )
+            raise ErrorWithStatus(STORED_API_KEYS_CHECK_FAILED_STATUS_MESSAGE, WaitingStatus)
 
         # the result is printed on the last line, after any logs:
         return json.loads(stdout.strip().splitlines()[-1])
@@ -1295,13 +1331,10 @@ class MlflowCharm(CharmBase):
         # This should never occur under normal operation of the charm
         if len(versions) > 1:
             self.logger.error(
-                f"The API keys stored by MLflow have several KEK versions ({versions}), which "
-                "does not happen in regular operation and which the charm cannot handle."
+                STORED_API_KEYS_SEVERAL_KEK_VERSIONS_LOG_MESSAGE.format(versions=versions)
             )
             raise ErrorWithStatus(
-                "Stored API keys have several KEK versions. Check the unit logs and act "
-                "accordingly.",
-                BlockedStatus,
+                STORED_API_KEYS_SEVERAL_KEK_VERSIONS_STATUS_MESSAGE, BlockedStatus
             )
 
         if not versions or "current" in decrypting:
@@ -1315,30 +1348,11 @@ class MlflowCharm(CharmBase):
         elif "new" in decrypting:
             self._switch_to_latest_encryption_passphrase(versions[0])
         elif "default" in decrypting:
-            self.logger.error(
-                "The API keys stored by MLflow are encrypted with MLflow's default passphrase, "
-                "e.g. as they were stored before the charm managed the passphrase. To migrate "
-                "them to your passphrase, first update the secret with MLflow's default "
-                f"passphrase ('{DEFAULT_KEK_PASSPHRASE}'), wait for the unit to be active, and "
-                "then update the secret with your passphrase."
-            )
-            raise ErrorWithStatus(
-                "Stored API keys use MLflow's default passphrase. Check the unit logs and act "
-                "accordingly.",
-                BlockedStatus,
-            )
+            self.logger.error(STORED_API_KEYS_DEFAULT_PASSPHRASE_LOG_MESSAGE)
+            raise ErrorWithStatus(STORED_API_KEYS_DEFAULT_PASSPHRASE_STATUS_MESSAGE, BlockedStatus)
         else:
-            self.logger.error(
-                "None of the passphrases decrypts the API keys stored by MLflow: neither the one "
-                "in use, nor the latest one in the secret, nor MLflow's default one. This can "
-                "happen after restoring the database from a backup: update the secret with the "
-                "passphrase that was in use when the backup was taken."
-            )
-            raise ErrorWithStatus(
-                "Stored API keys cannot be decrypted with the configured passphrase. Check the "
-                "unit logs and act accordingly.",
-                BlockedStatus,
-            )
+            self.logger.error(STORED_API_KEYS_UNDECRYPTABLE_LOG_MESSAGE)
+            raise ErrorWithStatus(STORED_API_KEYS_UNDECRYPTABLE_STATUS_MESSAGE, BlockedStatus)
 
     def _get_identity_aliases(self) -> dict[str, str]:
         """Return the validated flat ``{secondary-identity: primary-identity}`` alias map.
