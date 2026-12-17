@@ -7,12 +7,26 @@ from ops import Model, ModelError, SecretNotFoundError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 
-class SecretNotGrantedError(Exception):
+class UserSecretError(Exception):
+    """Base class for errors reading a user secret."""
+
+    message = "Error reading secret"
+
+    def __init__(self, secret_id: str):
+        self.secret_id = secret_id
+        super().__init__(f"{self.message}: {secret_id}")
+
+
+class SecretNotGrantedError(UserSecretError):
     """The charm has not been granted access to a user secret."""
 
+    message = "Secret is not granted"
 
-class SecretKeyMissingError(Exception):
+
+class SecretKeyMissingError(UserSecretError):
     """A user secret holds no value under the expected key."""
+
+    message = "Secret holds no value under the expected key"
 
 
 # NOTE: retrying briefly when the secret is not granted, as `juju config` and `juju grant-secret`
@@ -60,10 +74,10 @@ def get_user_secret_value(model: Model, secret_id: str, key: str, latest: bool =
         raise
     except ModelError as error:
         if "permission denied" in str(error).lower():
-            raise SecretNotGrantedError(f"Secret {secret_id} is not granted") from error
+            raise SecretNotGrantedError(secret_id) from error
         raise
 
     if not value:
-        raise SecretKeyMissingError(f"Secret {secret_id} holds no value under key '{key}'")
+        raise SecretKeyMissingError(secret_id)
 
     return value

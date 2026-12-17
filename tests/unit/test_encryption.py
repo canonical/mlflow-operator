@@ -56,11 +56,11 @@ class TestEncryption:
                 f"Secret {ENCRYPTION_PASSPHRASE_SECRET_ID} not found",
             ),
             (
-                SecretNotGrantedError(),
+                SecretNotGrantedError("secret:abc"),
                 f"juju grant-secret {ENCRYPTION_PASSPHRASE_SECRET_ID} {CHARM_NAME}",
             ),
             (
-                SecretKeyMissingError(),
+                SecretKeyMissingError("secret:abc"),
                 f"has no '{ENCRYPTION_PASSPHRASE_SECRET_KEY}' key",
             ),
             (
