@@ -1,21 +1,69 @@
 Configure an egress proxy
 =========================
 
-Set the Juju model proxy settings when MLflow must reach its artifact store
-through an HTTP proxy:
+If Charmed MLflow needs an HTTP proxy to reach its S3 artifact store,
+configure the proxy on its Juju model.
+
+Check the existing settings
+---------------------------
+
+.. warning::
+
+   Proxy settings apply to the entire Juju model. Replacing existing settings
+   can disrupt connectivity for other applications. Check the current values
+   and preserve any required bypass entries before making changes.
+
+Check which Juju model is current:
+
+.. code-block:: bash
+
+   juju models
+
+If necessary, select the model containing Charmed MLflow with
+``juju switch MODEL``, replacing ``MODEL`` with the model name.
+
+Inspect the current settings:
+
+.. code-block:: bash
+
+   juju model-config juju-http-proxy
+   juju model-config juju-https-proxy
+   juju model-config juju-no-proxy
+
+Configure the proxy
+-------------------
+
+Use the proxy address supplied by your network administrator. Include the
+existing bypass entries and any internal addresses that must remain directly
+reachable, such as cluster services and the database.
+
+For example, adapt the following command to your network. Replace the proxy
+addresses and include your existing ``juju-no-proxy`` entries:
 
 .. code-block:: bash
 
    juju model-config juju-http-proxy=http://proxy.example.com:3128 \
        juju-https-proxy=http://proxy.example.com:3128 \
-       juju-no-proxy=localhost,127.0.0.1,10.0.0.0/8,.svc,.cluster.local
+       juju-no-proxy=localhost,127.0.0.1,.svc,.cluster.local
 
-Replace the proxy address and bypass entries with values for your network.
-The charm passes these settings to the tracking server in both uppercase and
-lowercase environment variables. Its S3 bucket check also uses the model's
-proxy settings. Bypass entries support hostnames, domain suffixes, IP addresses,
-CIDR ranges and ``*`` to bypass all hosts.
+Charmed MLflow passes the model's proxy settings to the tracking server. The
+charm also uses them when checking the S3 bucket. The charm's bucket check
+supports hostnames, domain suffixes, IP addresses, CIDR ranges and ``*`` in
+the bypass list. Support in tracking-server clients may differ.
 
-Keep cluster services and the database reachable directly by including their
-addresses or domains in ``juju-no-proxy``. Models without proxy settings keep
-their existing behavior.
+Verify the configuration
+------------------------
+
+Check that the model reports the intended settings and that the MLflow unit
+returns to active status:
+
+.. code-block:: bash
+
+   juju model-config juju-http-proxy
+   juju model-config juju-https-proxy
+   juju model-config juju-no-proxy
+   juju status
+
+Use an MLflow client to log and retrieve an artifact. If you need to confirm
+which network route was used, check the proxy logs with your network
+administrator.
