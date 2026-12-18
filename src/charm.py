@@ -63,7 +63,7 @@ from lightkube.generic_resource import GenericNamespacedResource, create_namespa
 from lightkube.models.core_v1 import ServicePort
 from lightkube.models.meta_v1 import ObjectMeta
 from object_storage import S3Requirer
-from ops import ModelError, SecretNotFoundError, main
+from ops import ModelError, SecretNotFoundError, SecretRemoveEvent, main
 from ops.charm import CharmBase
 from ops.model import ActiveStatus, BlockedStatus, MaintenanceStatus, Relation, WaitingStatus
 from ops.pebble import ExecError, Layer
@@ -178,6 +178,13 @@ ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE = (
     "Failed to read secret {secret_id}. Check the unit logs and act accordingly."
 )
 ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE = "Failed to read secret {secret_id}: {error}"
+# label of the application-scoped Juju secret in which the charm records the passphrase that the
+# tracking server uses, which differs from the one in the user secret until the charm has migrated
+# the stored API keys to the latter:
+ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL = "mlflow-encryption-passphrase-in-use"
+ENCRYPTION_PASSPHRASE_NOT_SET_UP_STATUS_MESSAGE = (
+    "Waiting for the encryption passphrase to be set up"
+)
 
 # peer relation whose application data stores the charm's internal state
 PEER_RELATION_NAME = "mlflow-peers"
@@ -308,6 +315,7 @@ class MlflowCharm(CharmBase):
 
         self.framework.observe(self.on.update_status, self._on_event)
         self.framework.observe(self.on.secret_changed, self._on_event)
+        self.framework.observe(self.on.secret_remove, self._on_secret_remove)
         self.framework.observe(self.on[PEER_RELATION_NAME].relation_created, self._on_event)
         self.framework.observe(self.backend_store_database.on.database_created, self._on_event)
         self.framework.observe(self.backend_store_database.on.endpoints_changed, self._on_event)
@@ -925,7 +933,12 @@ class MlflowCharm(CharmBase):
             artifact_store_data = self._get_artifact_store_data()
             backend_store_uri = self._get_backend_store_uri()
             auth_secrets = self._get_or_create_auth_secrets()
-            encryption_passphrase = self._get_encryption_passphrase()
+            # recorded by the reconcile before the tracking server is first planned:
+            encryption_passphrase = self._get_encryption_passphrase_in_use()
+            if encryption_passphrase is None:
+                raise ErrorWithStatus(
+                    ENCRYPTION_PASSPHRASE_NOT_SET_UP_STATUS_MESSAGE, WaitingStatus
+                )
             kek_version = self._get_kek_version()
         except ErrorWithStatus as error:
             self.logger.error("Failed to generate container configuration.")
@@ -1048,19 +1061,13 @@ class MlflowCharm(CharmBase):
             "password": content["metrics-password"],
         }
 
-    def _get_encryption_passphrase(self, latest: bool = False) -> str:
-        """Return the passphrase MLflow encrypts the API keys it stores with.
+    def _get_encryption_passphrase(self) -> str:
+        """Return the passphrase MLflow should encrypt the API keys it stores with.
 
-        The passphrase is read from the Juju user secret that the `encryption-passphrase` config
-        option points to, which the user creates and grants to the charm.
-
-        The charm must keep using the current passphrase until it has ensured that the stored API
-        keys have been migrated to the new one, so by default the revision tracked by the unit is
-        read and the unit only moves to the latest revision once the migration is done.
-
-        Args:
-            latest: Whether to read the passphrase from the latest revision of the secret instead
-                of the one in use.
+        The passphrase is read from the latest revision of the Juju user secret that the
+        `encryption-passphrase` config option points to, which the user creates and grants to the
+        charm. It differs from the passphrase in use (see `_get_encryption_passphrase_in_use`)
+        until the charm has migrated the stored API keys to it.
 
         Raises:
             ErrorWithStatus(..., Blocked) when the passphrase is not available, as the config
@@ -1074,7 +1081,7 @@ class MlflowCharm(CharmBase):
 
         try:
             return get_user_secret_value(
-                self.model, secret_id, ENCRYPTION_PASSPHRASE_SECRET_KEY, latest=latest
+                self.model, secret_id, ENCRYPTION_PASSPHRASE_SECRET_KEY, latest=True
             )
         except SecretNotFoundError:
             raise ErrorWithStatus(
@@ -1105,6 +1112,23 @@ class MlflowCharm(CharmBase):
                 ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE.format(secret_id=secret_id),
                 BlockedStatus,
             )
+
+    def _get_encryption_passphrase_in_use(self) -> Optional[str]:
+        """Return the passphrase the tracking server uses, as recorded by the charm, if any.
+
+        The charm records it in its own secret, rather than relying on the revision of the user
+        secret that the unit tracks, as Juju moves the unit to another revision right away, while
+        it only commits the charm's records (this one and the KEK version) once the hook succeeds.
+
+        Returns None until the charm first handles the passphrase for this app.
+        """
+        try:
+            secret = self.model.get_secret(label=ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL)
+        except SecretNotFoundError:
+            return None
+        # peeking at the latest revision rather than reading the one the unit tracks, which also
+        # covers a revision recorded earlier in the same hook:
+        return secret.peek_content()[ENCRYPTION_PASSPHRASE_SECRET_KEY]
 
     def _get_peer_relation(self) -> Relation:
         """Return the peer relation, whose application data stores the charm's internal state.
@@ -1150,23 +1174,23 @@ class MlflowCharm(CharmBase):
         self._get_peer_relation().data[self.app][KEK_VERSION_PEER_DATA_KEY] = str(version)
 
     def _rotate_encryption_passphrase(
-        self, current_passphrase: str, current_kek_version: int
+        self, current_passphrase: str, current_kek_version: int, new_passphrase: str
     ) -> None:
-        """Rotate the encryption passphrase to the latest revision of its secret.
+        """Rotate the encryption passphrase from the current one to the new one.
 
         Stops the tracking server, migrates the API keys stored by MLflow from the given current
-        passphrase and KEK version to the latest passphrase and the next KEK version, switches the
-        server's environment to them, and starts it again. If the migration fails, nothing is
-        changed and the server is started again as it was.
+        passphrase and KEK version to the given new passphrase and the next KEK version, switches
+        to them, and starts the server again. If the migration fails, nothing is changed and the
+        server is started again as it was.
 
         Args:
             current_passphrase: The passphrase the stored API keys are encrypted with.
             current_kek_version: The KEK version the stored API keys are encrypted with.
+            new_passphrase: The passphrase to migrate the stored API keys to.
 
         Raises:
             ErrorWithStatus(..., Waiting) when the workload container or the peer relation are not
-            available yet, and ErrorWithStatus(..., Blocked) when the latest passphrase is not
-            available. In both cases, the tracking server is left untouched.
+            available yet, in which case the tracking server is left untouched.
             ErrorWithStatus(..., Blocked) when the migration fails.
         """
         if not self.container.can_connect():
@@ -1174,7 +1198,6 @@ class MlflowCharm(CharmBase):
 
         # getting everything the rotation needs before stopping the server, including the peer
         # relation, which the new KEK version is stored in:
-        new_passphrase = self._get_encryption_passphrase(latest=True)
         backend_store_uri = self._get_backend_store_uri()
         self._get_peer_relation()
 
@@ -1183,19 +1206,21 @@ class MlflowCharm(CharmBase):
         if self._container_name in services and services[self._container_name].is_running():
             self.container.stop(self._container_name)
 
+        # NOTE: on any failure but a failed migration, which changes nothing, the server is left
+        # stopped rather than started with a passphrase or KEK version that may not decrypt the
+        # stored API keys, and the next hook checks them again to switch to the right ones:
         try:
             self._migrate_api_keys(
                 backend_store_uri, current_passphrase, current_kek_version, new_passphrase
             )
-            self._switch_to_latest_encryption_passphrase(current_kek_version + 1)
-        finally:
-            # starting the server again, with the new environment if the API keys were migrated or
-            # with the current one otherwise, in which case the layer does not change, hence the
-            # explicit replan:
-            update_layer(
-                self._container_name, self.container, self._mlflow_server_layer, self.logger
-            )
+        except ErrorWithStatus:
+            # starting the server again as it was, which needs an explicit replan as its layer
+            # does not change:
             self.container.replan()
+            raise
+
+        self._switch_encryption_passphrase(new_passphrase, current_kek_version + 1)
+        update_layer(self._container_name, self.container, self._mlflow_server_layer, self.logger)
 
     def _migrate_api_keys(
         self,
@@ -1239,15 +1264,38 @@ class MlflowCharm(CharmBase):
                 ENCRYPTION_PASSPHRASE_ROTATION_FAILED_STATUS_MESSAGE, BlockedStatus
             )
 
-    def _switch_to_latest_encryption_passphrase(self, kek_version: int) -> None:
-        """Switch to the latest passphrase in the secret and to the given KEK version.
+    def _switch_encryption_passphrase(self, passphrase: str, kek_version: int) -> None:
+        """Record the given passphrase and KEK version as the ones the tracking server uses.
 
-        The tracking server's environment is generated from them, so the server uses them once
-        its layer is updated.
+        The server's environment is generated from them, so the server uses them once its layer is
+        updated. Juju only commits both records (the KEK version in the peer relation and the
+        passphrase in the charm's own secret) once the hook succeeds, so they never get out of
+        sync with each other, whatever fails.
+
+        Must only be called by the leader unit.
+
+        Raises:
+            ErrorWithStatus(..., Waiting) when the peer relation does not exist yet, before
+            recording anything.
         """
+        self._set_kek_version(kek_version)
+
+        content = {ENCRYPTION_PASSPHRASE_SECRET_KEY: passphrase}
+        try:
+            secret = self.model.get_secret(label=ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL)
+        except SecretNotFoundError:
+            self.app.add_secret(content, label=ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL)
+        else:
+            if secret.peek_content() != content:
+                secret.set_content(content)
+                # tracking the new revision, so that Juju lets the charm remove the previous ones,
+                # which hold previous passphrases (see `_on_secret_remove`):
+                secret.get_content(refresh=True)
+
+        # moving the unit to the latest revision of the user secret, which the charm does not rely
+        # on, only so that Juju can prune the previous ones (e.g. with `--auto-prune`):
         secret_id = self.model.config[ENCRYPTION_PASSPHRASE_CONFIG_OPTION]
         self.model.get_secret(id=secret_id).get_content(refresh=True)
-        self._set_kek_version(kek_version)
 
     def _check_stored_api_keys(self, passphrases: dict[str, str]) -> StoredApiKeys:
         """Return the KEK versions of the stored API keys and which passphrases decrypt them.
@@ -1288,22 +1336,25 @@ class MlflowCharm(CharmBase):
         """Make the tracking server use the passphrase the stored API keys are encrypted with.
 
         Does actual work in any of these 2 cases:
-        - the secret holds a new passphrase (e.g. after `juju update-secret`)
+        - the passphrase in use differs from the one in the secret, e.g. after
+          `juju update-secret` or after pointing the `encryption-passphrase` config option to
+          another secret
         - no KEK version is stored yet, as the charm has never handled the passphrase for this
           app: on a fresh deployment, after upgrading from a charm revision that did not manage
           the passphrase, or when a new app is deployed on an existing database
 
-        In those cases, the charm does not trust its own records (the passphrase it tracks and the
-        KEK version it stored) to describe the API keys in the database, as they may not, e.g. if
-        the database was restored from a backup. Instead, it first checks which KEK version the
+        In those cases, the charm does not trust its own records (the passphrase in use and the
+        KEK version) to describe the API keys in the database, as they may not, e.g. if the
+        database was restored from a backup. Instead, it first checks which KEK version the
         stored API keys have and which passphrase decrypts them, and then:
-        - if there are no stored API keys: stores the KEK version in use (MLflow's default one if
-          none is stored yet), and rotates to the new passphrase, if any, which migrates any API
-          key created meanwhile
-        - if the passphrase in use decrypts them: stores their KEK version, and rotates from it
-          to the new passphrase, if any
-        - if the new passphrase decrypts them: switches to it without rotating, as the API keys
-          already use it
+        - if there are no stored API keys: keeps the KEK version in use (MLflow's default one if
+          none is stored yet), and rotates from the passphrase in use, if any, to the new one,
+          which migrates any API key created meanwhile, or switches to the new one otherwise
+        - if the passphrase in use decrypts them: rotates from it and their KEK version to the new
+          passphrase, if any, or stores their KEK version otherwise
+        - if the new passphrase decrypts them: switches to it and their KEK version without
+          rotating, as the API keys already use them, e.g. if a hook failed once they were
+          migrated
         - if MLflow's default passphrase decrypts them: blocks, leaving it to the user to migrate
           them, by first setting the secret to MLflow's default passphrase and then updating it
 
@@ -1311,20 +1362,17 @@ class MlflowCharm(CharmBase):
             ErrorWithStatus(..., Blocked) when the stored API keys have several KEK versions, or
             only MLflow's default passphrase decrypts them, or none of the passphrases does, in
             which cases the tracking server is left untouched, besides the errors raised by the
-            check and the rotation.
+            check, the rotation and the switch.
         """
-        current_passphrase = self._get_encryption_passphrase()
-        new_passphrase = self._get_encryption_passphrase(latest=True)
+        current_passphrase = self._get_encryption_passphrase_in_use()
+        new_passphrase = self._get_encryption_passphrase()
         if new_passphrase == current_passphrase and self._get_stored_kek_version() is not None:
             return
 
-        stored_api_keys = self._check_stored_api_keys(
-            {
-                "current": current_passphrase,
-                "new": new_passphrase,
-                "default": DEFAULT_KEK_PASSPHRASE,
-            }
-        )
+        passphrases = {"new": new_passphrase, "default": DEFAULT_KEK_PASSPHRASE}
+        if current_passphrase is not None:
+            passphrases["current"] = current_passphrase
+        stored_api_keys = self._check_stored_api_keys(passphrases)
         versions = stored_api_keys["versions"]
         decrypting = stored_api_keys["decrypting"]
 
@@ -1341,18 +1389,29 @@ class MlflowCharm(CharmBase):
             # without stored API keys, any KEK version works, so keeping the one in use:
             kek_version = versions[0] if versions else self._get_kek_version()
             # NOTE: rotating even without stored API keys, to migrate any created meanwhile:
-            if new_passphrase != current_passphrase:
-                self._rotate_encryption_passphrase(current_passphrase, kek_version)
+            if current_passphrase is not None and new_passphrase != current_passphrase:
+                self._rotate_encryption_passphrase(current_passphrase, kek_version, new_passphrase)
             else:
-                self._set_kek_version(kek_version)
+                self._switch_encryption_passphrase(new_passphrase, kek_version)
         elif "new" in decrypting:
-            self._switch_to_latest_encryption_passphrase(versions[0])
+            self._switch_encryption_passphrase(new_passphrase, versions[0])
         elif "default" in decrypting:
             self.logger.error(STORED_API_KEYS_DEFAULT_PASSPHRASE_LOG_MESSAGE)
             raise ErrorWithStatus(STORED_API_KEYS_DEFAULT_PASSPHRASE_STATUS_MESSAGE, BlockedStatus)
         else:
             self.logger.error(STORED_API_KEYS_UNDECRYPTABLE_LOG_MESSAGE)
             raise ErrorWithStatus(STORED_API_KEYS_UNDECRYPTABLE_STATUS_MESSAGE, BlockedStatus)
+
+    def _on_secret_remove(self, event: SecretRemoveEvent) -> None:
+        """Remove the revisions of the recorded passphrase in use that no unit tracks anymore.
+
+        So that the charm does not keep previous passphrases: Juju never fires this event for the
+        latest revision, which holds the passphrase in use.
+        """
+        if not self.unit.is_leader():
+            return
+        if event.secret.label == ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL:
+            event.remove_revision()
 
     def _get_identity_aliases(self) -> dict[str, str]:
         """Return the validated flat ``{secondary-identity: primary-identity}`` alias map.

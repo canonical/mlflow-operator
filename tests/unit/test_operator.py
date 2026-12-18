@@ -511,7 +511,7 @@ class TestCharm:
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
     @patch(
-        "charm.MlflowCharm._get_encryption_passphrase",
+        "charm.MlflowCharm._get_encryption_passphrase_in_use",
         lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
     )
     @patch("charm.MlflowCharm._get_kek_version", lambda *args, **kw: EXPECTED_KEK_VERSION)
@@ -575,7 +575,7 @@ class TestCharm:
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
     @patch(
-        "charm.MlflowCharm._get_encryption_passphrase",
+        "charm.MlflowCharm._get_encryption_passphrase_in_use",
         lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
     )
     @patch("charm.MlflowCharm._get_kek_version", lambda *args, **kw: EXPECTED_KEK_VERSION)
@@ -690,7 +690,7 @@ class TestCharm:
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
     @patch(
-        "charm.MlflowCharm._get_encryption_passphrase",
+        "charm.MlflowCharm._get_encryption_passphrase_in_use",
         lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
     )
     @patch("charm.MlflowCharm._get_kek_version", lambda *args, **kw: EXPECTED_KEK_VERSION)

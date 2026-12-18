@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 from charmed_kubeflow_chisme.exceptions import ErrorWithStatus
 from charmed_kubeflow_chisme.pebble import update_layer
+from ops import pebble
 from ops.model import BlockedStatus, ModelError, SecretNotFoundError, WaitingStatus
 from ops.testing import ExecArgs, ExecResult, Harness
 
@@ -49,6 +50,7 @@ EXPECTED_MISSING_CONFIG_LOG_MESSAGE = (
 )
 PEER_RELATION_NAME = "mlflow-peers"
 KEK_VERSION_PEER_DATA_KEY = "kek-version"
+ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL = "mlflow-encryption-passphrase-in-use"
 ROTATE_KEK_COMMAND = ["mlflow", "crypto", "rotate-kek"]
 ENCRYPTION_CHECK_SCRIPT = Path("src/encryption_check.py").read_text()
 # MLflow's default passphrase, as per:
@@ -78,6 +80,14 @@ def add_encryption_passphrase_secret(harness: Harness, content: dict) -> str:
     return secret_id
 
 
+def record_encryption_passphrase_in_use(harness: Harness, passphrase: str) -> None:
+    """Record the given passphrase as the one the tracking server uses, as the charm does."""
+    harness.charm.app.add_secret(
+        {ENCRYPTION_PASSPHRASE_SECRET_KEY: passphrase},
+        label=ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL,
+    )
+
+
 @pytest.fixture
 def server_environment_inputs() -> Iterator[None]:
     """Mock the inputs of the tracking server's environment, other than the encryption ones."""
@@ -102,13 +112,14 @@ def start_tracking_server(harness: Harness) -> None:
 
 @pytest.fixture
 def pending_rotation(harness: Harness, server_environment_inputs) -> None:
-    """Run the tracking server with "old-passphrase" and then update the secret with
+    """Run the tracking server with "old-passphrase" in use and then update the secret with
     "new-passphrase", so that the passphrase is due to be rotated."""
     secret_id = add_encryption_passphrase_secret(
         harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}
     )
     harness.add_relation(PEER_RELATION_NAME, CHARM_NAME)
     harness.begin()
+    record_encryption_passphrase_in_use(harness, "old-passphrase")
     start_tracking_server(harness)
     harness.set_secret_content(secret_id, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"})
 
@@ -166,19 +177,61 @@ class TestEncryption:
         assert exc_info.value.status_type is BlockedStatus
         assert expected_message in exc_info.value.status.message
 
-    def test_get_encryption_passphrase_keeps_tracked_revision(self, harness: Harness):
-        """A new revision of the secret does not change the passphrase in use by itself, nor does
-        reading the new passphrase with `latest`."""
+    def test_get_encryption_passphrase_reads_latest_revision(self, harness: Harness):
+        """The passphrase to use is read from the latest revision of the secret."""
         secret_id = add_encryption_passphrase_secret(
-            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "in-use-passphrase"}
+            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}
         )
         harness.begin()
-        assert harness.charm._get_encryption_passphrase() == "in-use-passphrase"
+        assert harness.charm._get_encryption_passphrase() == "old-passphrase"
 
         harness.set_secret_content(secret_id, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"})
 
-        assert harness.charm._get_encryption_passphrase(latest=True) == "new-passphrase"
-        assert harness.charm._get_encryption_passphrase() == "in-use-passphrase"
+        assert harness.charm._get_encryption_passphrase() == "new-passphrase"
+
+    def test_switch_encryption_passphrase_records_passphrase_and_kek_version(
+        self, harness: Harness
+    ):
+        """The passphrase in use is recorded in the charm's own secret, whose latest revision the
+        unit tracks so that Juju lets the charm remove the previous ones, and the KEK version in
+        the peer relation."""
+        add_encryption_passphrase_secret(
+            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"}
+        )
+        relation_id = harness.add_relation(PEER_RELATION_NAME, CHARM_NAME)
+        harness.begin()
+        assert harness.charm._get_encryption_passphrase_in_use() is None
+
+        harness.charm._switch_encryption_passphrase("old-passphrase", 1)
+        assert harness.charm._get_encryption_passphrase_in_use() == "old-passphrase"
+        harness.charm._switch_encryption_passphrase("new-passphrase", 2)
+
+        assert harness.charm._get_encryption_passphrase_in_use() == "new-passphrase"
+        secret = harness.model.get_secret(label=ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL)
+        assert secret.get_content() == {ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"}
+        assert harness.get_relation_data(relation_id, CHARM_NAME) == {
+            KEK_VERSION_PEER_DATA_KEY: "2"
+        }
+
+    @pytest.mark.parametrize(
+        "label, expected_revisions",
+        [(ENCRYPTION_PASSPHRASE_IN_USE_SECRET_LABEL, [2]), ("other-secret", [1, 2])],
+        ids=["passphrase-in-use", "other-secret"],
+    )
+    def test_secret_remove_removes_previous_passphrases(
+        self, harness: Harness, label: str, expected_revisions: list[int]
+    ):
+        """The revisions of the recorded passphrase in use that no unit tracks anymore are
+        removed, so that previous passphrases are not kept, unlike those of other secrets."""
+        harness.begin()
+        secret = harness.charm.app.add_secret(
+            {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}, label=label
+        )
+        secret.set_content({ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"})
+
+        harness.trigger_secret_removal(secret.id, 1)
+
+        assert harness.get_secret_revisions(secret.id) == expected_revisions
 
     def test_secret_changed_reconciles(self, harness: Harness):
         """A new revision of the secret triggers the reconcile."""
@@ -208,8 +261,8 @@ class TestEncryption:
         self, harness: Harness
     ):
         """The server is stopped, the API keys are migrated from the given passphrase and KEK
-        version, and the server is restarted with the latest passphrase and the next KEK version.
-        """
+        version, and the server is restarted with the new passphrase and the next KEK version,
+        which are both recorded as in use."""
         container = harness.charm.container
         calls = MagicMock()
         with (
@@ -218,7 +271,7 @@ class TestEncryption:
         ):
             calls.attach_mock(stop, "stop")
             calls.attach_mock(migrate_api_keys, "migrate_api_keys")
-            harness.charm._rotate_encryption_passphrase("old-passphrase", 3)
+            harness.charm._rotate_encryption_passphrase("old-passphrase", 3, "new-passphrase")
 
         assert calls.mock_calls == [
             call.stop(WORKLOAD_CONTAINER_NAME),
@@ -227,11 +280,61 @@ class TestEncryption:
         environment = container.get_plan().services[PEBBLE_SERVICE_NAME].environment
         assert environment["MLFLOW_CRYPTO_KEK_PASSPHRASE"] == "new-passphrase"
         assert environment["MLFLOW_CRYPTO_KEK_VERSION"] == "4"
+        assert harness.charm._get_encryption_passphrase_in_use() == "new-passphrase"
         peer_relation = harness.model.get_relation(PEER_RELATION_NAME)
         assert harness.get_relation_data(peer_relation.id, CHARM_NAME) == {
             KEK_VERSION_PEER_DATA_KEY: "4"
         }
         assert container.get_service(PEBBLE_SERVICE_NAME).is_running()
+
+    @pytest.mark.usefixtures("pending_rotation")
+    def test_rotate_encryption_passphrase_records_migrated_passphrase(self, harness: Harness):
+        """The passphrase recorded as in use is the one the API keys were migrated to, even if the
+        secret gets a newer revision meanwhile, which the next reconcile then rotates to."""
+        secret_id = harness.model.config[CONFIG_OPTION_NAME_FOR_ENCRYPTION_PASSPHRASE]
+
+        def update_secret_meanwhile(*_):
+            harness.set_secret_content(
+                secret_id, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "newer-passphrase"}
+            )
+
+        with (
+            patch.object(MlflowCharm, "_migrate_api_keys", side_effect=update_secret_meanwhile),
+            patch.object(MlflowCharm, "_on_event"),
+        ):
+            harness.charm._rotate_encryption_passphrase("old-passphrase", 1, "new-passphrase")
+
+        assert harness.charm._get_encryption_passphrase_in_use() == "new-passphrase"
+        container = harness.charm.container
+        environment = container.get_plan().services[PEBBLE_SERVICE_NAME].environment
+        assert environment["MLFLOW_CRYPTO_KEK_PASSPHRASE"] == "new-passphrase"
+
+    @pytest.mark.parametrize(
+        "migration_error, switch_error",
+        [
+            (pebble.ConnectionError("lost connection to Pebble"), None),
+            (None, ModelError("ERROR unexpected")),
+        ],
+        ids=["migration-outcome-unknown", "switch-failed"],
+    )
+    @pytest.mark.usefixtures("pending_rotation")
+    def test_rotate_encryption_passphrase_leaves_server_stopped_on_unexpected_failure(
+        self,
+        harness: Harness,
+        migration_error: Exception | None,
+        switch_error: Exception | None,
+    ):
+        """A failure that may leave the API keys migrated leaves the server stopped, rather than
+        started with a passphrase or KEK version that may not decrypt them."""
+        error = migration_error or switch_error
+        with (
+            patch.object(MlflowCharm, "_migrate_api_keys", side_effect=migration_error),
+            patch.object(MlflowCharm, "_switch_encryption_passphrase", side_effect=switch_error),
+            pytest.raises(type(error)),
+        ):
+            harness.charm._rotate_encryption_passphrase("old-passphrase", 1, "new-passphrase")
+
+        assert not harness.charm.container.get_service(PEBBLE_SERVICE_NAME).is_running()
 
     def test_migrate_api_keys_runs_rotate_kek(self, harness: Harness):
         """The API keys are migrated with `mlflow crypto rotate-kek`, which gets the new
@@ -264,7 +367,7 @@ class TestEncryption:
         )
 
         with caplog.at_level(logging.ERROR), pytest.raises(ErrorWithStatus) as exc_info:
-            harness.charm._rotate_encryption_passphrase("old-passphrase", 1)
+            harness.charm._rotate_encryption_passphrase("old-passphrase", 1, "new-passphrase")
 
         assert exc_info.value.status == BlockedStatus(EXPECTED_ROTATION_FAILED_STATUS_MESSAGE)
         container = harness.charm.container
@@ -272,6 +375,7 @@ class TestEncryption:
         environment = container.get_plan().services[PEBBLE_SERVICE_NAME].environment
         assert environment["MLFLOW_CRYPTO_KEK_PASSPHRASE"] == "old-passphrase"
         assert environment["MLFLOW_CRYPTO_KEK_VERSION"] == "1"
+        assert harness.charm._get_encryption_passphrase_in_use() == "old-passphrase"
         assert EXPECTED_ROTATION_FAILED_LOG_MESSAGE in caplog.text
         assert BACKEND_STORE_URI not in caplog.text
 
@@ -283,7 +387,7 @@ class TestEncryption:
         harness.remove_relation(harness.model.get_relation(PEER_RELATION_NAME).id)
 
         with pytest.raises(ErrorWithStatus) as exc_info:
-            harness.charm._rotate_encryption_passphrase("old-passphrase", 1)
+            harness.charm._rotate_encryption_passphrase("old-passphrase", 1, "new-passphrase")
 
         assert exc_info.value.status == WaitingStatus(
             EXPECTED_PEER_RELATION_MISSING_STATUS_MESSAGE
@@ -339,23 +443,38 @@ class TestEncryption:
         assert BACKEND_STORE_URI not in caplog.text
 
     @pytest.mark.parametrize(
-        "new_passphrase, stored_kek_version, stored_api_keys, expected_action",
+        "recorded_passphrase, stored_kek_version, stored_api_keys, expected_action",
         [
-            (None, None, {"versions": [], "decrypting": []}, ("store", 1)),
             (
-                "new-passphrase",
+                None,
+                None,
+                {"versions": [], "decrypting": []},
+                ("switch", ("new-passphrase", 1)),
+            ),
+            (
+                "old-passphrase",
                 "4",
                 {"versions": [], "decrypting": []},
-                ("rotate", ("old-passphrase", 4)),
+                ("rotate", ("old-passphrase", 4, "new-passphrase")),
             ),
-            (None, None, {"versions": [3], "decrypting": ["current", "new"]}, ("store", 3)),
             (
-                "new-passphrase",
+                None,
+                None,
+                {"versions": [3], "decrypting": ["new"]},
+                ("switch", ("new-passphrase", 3)),
+            ),
+            (
+                "old-passphrase",
                 "2",
                 {"versions": [3], "decrypting": ["current"]},
-                ("rotate", ("old-passphrase", 3)),
+                ("rotate", ("old-passphrase", 3, "new-passphrase")),
             ),
-            ("new-passphrase", "1", {"versions": [4], "decrypting": ["new"]}, ("switch", 4)),
+            (
+                "old-passphrase",
+                "1",
+                {"versions": [4], "decrypting": ["new"]},
+                ("switch", ("new-passphrase", 4)),
+            ),
         ],
         ids=[
             "fresh-deployment",
@@ -368,15 +487,15 @@ class TestEncryption:
     def test_reconcile_encryption_passphrase_acts_on_stored_api_keys(
         self,
         harness: Harness,
-        new_passphrase: str | None,
+        recorded_passphrase: str | None,
         stored_kek_version: str | None,
         stored_api_keys: dict,
         expected_action: tuple,
     ):
-        """Depending on what decrypts the stored API keys, their KEK version is stored, the charm
-        switches to the new passphrase, or the passphrase is rotated from the right one."""
-        secret_id = add_encryption_passphrase_secret(
-            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}
+        """Depending on what decrypts the stored API keys, the charm switches to the new
+        passphrase with the right KEK version, or rotates the passphrase from the right one."""
+        add_encryption_passphrase_secret(
+            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"}
         )
         relation_id = harness.add_relation(PEER_RELATION_NAME, CHARM_NAME)
         if stored_kek_version:
@@ -384,38 +503,65 @@ class TestEncryption:
                 relation_id, CHARM_NAME, {KEK_VERSION_PEER_DATA_KEY: stored_kek_version}
             )
         harness.begin()
-        if new_passphrase:
-            harness.set_secret_content(
-                secret_id, {ENCRYPTION_PASSPHRASE_SECRET_KEY: new_passphrase}
-            )
+        if recorded_passphrase:
+            record_encryption_passphrase_in_use(harness, recorded_passphrase)
 
         with (
             patch.object(
                 MlflowCharm, "_check_stored_api_keys", return_value=stored_api_keys
             ) as check,
             patch.object(MlflowCharm, "_rotate_encryption_passphrase") as rotate,
-            patch.object(MlflowCharm, "_switch_to_latest_encryption_passphrase") as switch,
+            patch.object(MlflowCharm, "_switch_encryption_passphrase") as switch,
+        ):
+            harness.charm._reconcile_encryption_passphrase()
+
+        expected_passphrases = {"new": "new-passphrase", "default": DEFAULT_KEK_PASSPHRASE}
+        if recorded_passphrase:
+            expected_passphrases["current"] = recorded_passphrase
+        check.assert_called_once_with(expected_passphrases)
+        action, args = expected_action
+        if action == "rotate":
+            rotate.assert_called_once_with(*args)
+        else:
+            rotate.assert_not_called()
+        if action == "switch":
+            switch.assert_called_once_with(*args)
+        else:
+            switch.assert_not_called()
+
+    def test_reconcile_encryption_passphrase_rotates_to_another_secret(self, harness: Harness):
+        """Pointing the config option to another secret rotates from the passphrase in use to the
+        one in that secret, as a new revision of the same secret does."""
+        add_encryption_passphrase_secret(
+            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}
+        )
+        relation_id = harness.add_relation(PEER_RELATION_NAME, CHARM_NAME)
+        harness.update_relation_data(relation_id, CHARM_NAME, {KEK_VERSION_PEER_DATA_KEY: "1"})
+        harness.begin()
+        record_encryption_passphrase_in_use(harness, "old-passphrase")
+        with patch.object(MlflowCharm, "_on_event"):
+            add_encryption_passphrase_secret(
+                harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "other-passphrase"}
+            )
+
+        with (
+            patch.object(
+                MlflowCharm,
+                "_check_stored_api_keys",
+                return_value={"versions": [1], "decrypting": ["current"]},
+            ) as check,
+            patch.object(MlflowCharm, "_rotate_encryption_passphrase") as rotate,
         ):
             harness.charm._reconcile_encryption_passphrase()
 
         check.assert_called_once_with(
             {
                 "current": "old-passphrase",
-                "new": new_passphrase or "old-passphrase",
+                "new": "other-passphrase",
                 "default": DEFAULT_KEK_PASSPHRASE,
             }
         )
-        action, value = expected_action
-        if action == "rotate":
-            rotate.assert_called_once_with(*value)
-        else:
-            rotate.assert_not_called()
-        if action == "switch":
-            switch.assert_called_once_with(value)
-        else:
-            switch.assert_not_called()
-        if action == "store":
-            assert harness.charm._get_stored_kek_version() == value
+        rotate.assert_called_once_with("old-passphrase", 1, "other-passphrase")
 
     @pytest.mark.parametrize(
         "stored_api_keys, expected_message, expected_log",
@@ -459,17 +605,17 @@ class TestEncryption:
     ):
         """Stored API keys that the charm should not handle block it, without any rotation, and
         with guidance in the logs."""
-        secret_id = add_encryption_passphrase_secret(
-            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}
+        add_encryption_passphrase_secret(
+            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"}
         )
         harness.add_relation(PEER_RELATION_NAME, CHARM_NAME)
         harness.begin()
-        harness.set_secret_content(secret_id, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "new-passphrase"})
+        record_encryption_passphrase_in_use(harness, "old-passphrase")
 
         with (
             patch.object(MlflowCharm, "_check_stored_api_keys", return_value=stored_api_keys),
             patch.object(MlflowCharm, "_rotate_encryption_passphrase") as rotate,
-            patch.object(MlflowCharm, "_switch_to_latest_encryption_passphrase") as switch,
+            patch.object(MlflowCharm, "_switch_encryption_passphrase") as switch,
             caplog.at_level(logging.ERROR),
             pytest.raises(ErrorWithStatus) as exc_info,
         ):
@@ -480,3 +626,4 @@ class TestEncryption:
         rotate.assert_not_called()
         switch.assert_not_called()
         assert harness.charm._get_stored_kek_version() is None
+        assert harness.charm._get_encryption_passphrase_in_use() == "old-passphrase"
