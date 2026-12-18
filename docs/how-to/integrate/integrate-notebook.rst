@@ -40,8 +40,8 @@ notebook:
 
    microk8s kubectl -n kubeflow port-forward --address 127.0.0.1 svc/mlflow-minio 9000:9000
 
-If JupyterLab runs on the same machine as MicroK8s, use
-``http://localhost:31380`` for MLflow and ``http://localhost:9000`` for MinIO.
+If JupyterLab runs on the same machine as MicroK8s, the notebook can connect to
+MLflow at ``http://localhost:31380`` and MinIO at ``http://localhost:9000``.
 
 If JupyterLab runs on the host machine outside a Multipass VM, first configure
 SSH access to the VM. On the host, find the IP address of the VM and forward both
@@ -112,7 +112,6 @@ an artifact to MinIO:
 
    import mlflow
 
-   mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
    mlflow.set_experiment("jupyter-integration-test")
 
    artifact = Path("test_artifact.txt")
