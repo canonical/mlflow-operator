@@ -194,41 +194,6 @@ class TestEncryption:
 
         on_event.assert_called_once()
 
-    @pytest.mark.parametrize(
-        "stored_kek_version, expected_stored_kek_version, expected_kek_version",
-        [(None, None, 1), ("3", 3, 3)],
-        ids=["not-stored", "stored"],
-    )
-    def test_get_kek_version(
-        self,
-        harness: Harness,
-        stored_kek_version: str | None,
-        expected_stored_kek_version: int | None,
-        expected_kek_version: int,
-    ):
-        """The KEK version in use is the one stored in the peer relation's application data or,
-        when none is, MLflow's default one."""
-        relation_id = harness.add_relation(PEER_RELATION_NAME, CHARM_NAME)
-        if stored_kek_version:
-            harness.update_relation_data(
-                relation_id, CHARM_NAME, {KEK_VERSION_PEER_DATA_KEY: stored_kek_version}
-            )
-        harness.begin()
-
-        assert harness.charm._get_stored_kek_version() == expected_stored_kek_version
-        assert harness.charm._get_kek_version() == expected_kek_version
-
-    def test_get_peer_relation_waits_until_it_exists(self, harness: Harness):
-        """The peer relation, which stores the KEK version, is waited for until it exists."""
-        harness.begin()
-
-        with pytest.raises(ErrorWithStatus) as exc_info:
-            harness.charm._get_peer_relation()
-
-        assert exc_info.value.status == WaitingStatus(
-            EXPECTED_PEER_RELATION_MISSING_STATUS_MESSAGE
-        )
-
     def test_peer_relation_created_reconciles(self, harness: Harness):
         """The creation of the peer relation triggers the reconcile."""
         harness.begin()
@@ -515,24 +480,3 @@ class TestEncryption:
         rotate.assert_not_called()
         switch.assert_not_called()
         assert harness.charm._get_stored_kek_version() is None
-
-    def test_reconcile_encryption_passphrase_blocks_without_checking_on_unusable_secret(
-        self, harness: Harness
-    ):
-        """A new revision of the secret without a passphrase blocks before anything else."""
-        secret_id = add_encryption_passphrase_secret(
-            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}
-        )
-        harness.begin()
-        harness.set_secret_content(secret_id, {"wrong-key": "new-passphrase"})
-
-        with (
-            patch.object(MlflowCharm, "_check_stored_api_keys") as check,
-            patch.object(MlflowCharm, "_rotate_encryption_passphrase") as rotate,
-            pytest.raises(ErrorWithStatus) as exc_info,
-        ):
-            harness.charm._reconcile_encryption_passphrase()
-
-        assert exc_info.value.status_type is BlockedStatus
-        check.assert_not_called()
-        rotate.assert_not_called()

@@ -181,7 +181,7 @@ ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE = "Failed to read secret {se
 
 # peer relation whose application data stores the charm's internal state
 PEER_RELATION_NAME = "mlflow-peers"
-# key for where the version of hte key encryption key (KEK) is stored
+# key for where the version of the key encryption key (KEK) is stored
 KEK_VERSION_PEER_DATA_KEY = "kek-version"
 PEER_RELATION_MISSING_STATUS_MESSAGE = f"Waiting for {PEER_RELATION_NAME} relation"
 # KEK version that MLflow uses when MLFLOW_CRYPTO_KEK_VERSION is not set, as per:
@@ -1208,7 +1208,7 @@ class MlflowCharm(CharmBase):
 
         Runs `mlflow crypto rotate-kek` in the workload container, which migrates the API keys of
         all workspaces in a single database transaction, so nothing changes if it fails. The
-        tracking server must not be stopped first.
+        tracking server must be stopped first.
 
         Command reference:
             https://mlflow.org/docs/latest/genai/governance/ai-gateway/api-keys/key-rotation/
