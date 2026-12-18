@@ -65,7 +65,7 @@ from lightkube.models.meta_v1 import ObjectMeta
 from object_storage import S3Requirer
 from ops import ModelError, SecretNotFoundError, main
 from ops.charm import CharmBase
-from ops.model import ActiveStatus, BlockedStatus, MaintenanceStatus, WaitingStatus
+from ops.model import ActiveStatus, BlockedStatus, MaintenanceStatus, Relation, WaitingStatus
 from ops.pebble import ExecError, Layer
 
 from services.s3 import S3BucketWrapper
@@ -179,6 +179,66 @@ ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE = (
 )
 ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE = "Failed to read secret {secret_id}: {error}"
 
+# peer relation whose application data stores the charm's internal state
+PEER_RELATION_NAME = "mlflow-peers"
+# key for where the version of the key encryption key (KEK) is stored
+KEK_VERSION_PEER_DATA_KEY = "kek-version"
+PEER_RELATION_MISSING_STATUS_MESSAGE = f"Waiting for {PEER_RELATION_NAME} relation"
+# KEK version that MLflow uses when MLFLOW_CRYPTO_KEK_VERSION is not set, as per:
+# https://github.com/mlflow/mlflow/blob/v3.15.1/mlflow/utils/crypto.py#L162-L163
+DEFAULT_KEK_VERSION = 1
+# passphrase that MLflow uses when MLFLOW_CRYPTO_KEK_PASSPHRASE is not set, as per:
+# https://github.com/mlflow/mlflow/blob/v3.15.1/mlflow/utils/crypto.py#L30
+DEFAULT_KEK_PASSPHRASE = "mlflow-default-kek-passphrase-for-development-only"
+
+# read-only check run in the tracking server's container to find the KEK versions of the API keys
+# stored by MLflow and which passphrases decrypt them:
+ENCRYPTION_CHECK_SOURCE_PATH = "src/encryption_check.py"
+
+# Status and log messages for the rotation of the passphrase
+ENCRYPTION_PASSPHRASE_ROTATION_STATUS_MESSAGE = (
+    "Rotating the encryption passphrase, the tracking server is stopped"
+)
+ENCRYPTION_PASSPHRASE_ROTATION_FAILED_STATUS_MESSAGE = (
+    "Failed to rotate the encryption passphrase. Check the unit logs and act accordingly."
+)
+ENCRYPTION_PASSPHRASE_ROTATION_FAILED_LOG_MESSAGE = (
+    "Migrating the stored API keys to the new encryption passphrase ('mlflow crypto rotate-kek') "
+    "failed with exit code {exit_code}, so nothing was changed. Make sure that the database is "
+    "reachable and that the current passphrase is the one the stored API keys are encrypted with."
+)
+STORED_API_KEYS_CHECK_FAILED_STATUS_MESSAGE = "Could not check the stored API keys; will retry."
+STORED_API_KEYS_CHECK_FAILED_LOG_MESSAGE = (
+    "Could not check the API keys stored by MLflow (e.g. as the database is not reachable yet): "
+    "exit code {exit_code}"
+)
+STORED_API_KEYS_SEVERAL_KEK_VERSIONS_STATUS_MESSAGE = (
+    "Stored API keys have several KEK versions. Check the unit logs and act accordingly."
+)
+STORED_API_KEYS_SEVERAL_KEK_VERSIONS_LOG_MESSAGE = (
+    "The API keys stored by MLflow have several KEK versions ({versions}), which does not happen "
+    "in regular operation and which the charm cannot handle."
+)
+STORED_API_KEYS_DEFAULT_PASSPHRASE_STATUS_MESSAGE = (
+    "Stored API keys use MLflow's default passphrase. Check the unit logs and act accordingly."
+)
+STORED_API_KEYS_DEFAULT_PASSPHRASE_LOG_MESSAGE = (
+    "The API keys stored by MLflow are encrypted with MLflow's default passphrase, e.g. as they "
+    "were stored before the charm managed the passphrase. To migrate them to your passphrase, "
+    f"first update the secret with MLflow's default passphrase ('{DEFAULT_KEK_PASSPHRASE}'), "
+    "wait for the unit to be active, and then update the secret with your passphrase."
+)
+STORED_API_KEYS_UNDECRYPTABLE_STATUS_MESSAGE = (
+    "Stored API keys cannot be decrypted with the configured passphrase. Check the unit logs and "
+    "act accordingly."
+)
+STORED_API_KEYS_UNDECRYPTABLE_LOG_MESSAGE = (
+    "None of the passphrases decrypts the API keys stored by MLflow: neither the one in use, nor "
+    "the latest one in the secret, nor MLflow's default one. This can happen after restoring the "
+    "database from a backup: update the secret with the passphrase that was in use when the "
+    "backup was taken."
+)
+
 S3_RELATION_NAME = "s3-credentials"
 
 RELATION_ENDPOINT_FOR_BACKEND_STORE_DB = "relational-db"
@@ -207,6 +267,13 @@ class ArtifactStoreData(TypedDict):
     region: str
     bucket: str
     tls_ca_chain: Optional[List[str]]
+
+
+# Result of the read-only check of the API keys stored by MLflow, returned by
+# MlflowCharm._check_stored_api_keys
+class StoredApiKeys(TypedDict):
+    versions: List[int]
+    decrypting: List[str]
 
 
 class MlflowCharm(CharmBase):
@@ -241,6 +308,7 @@ class MlflowCharm(CharmBase):
 
         self.framework.observe(self.on.update_status, self._on_event)
         self.framework.observe(self.on.secret_changed, self._on_event)
+        self.framework.observe(self.on[PEER_RELATION_NAME].relation_created, self._on_event)
         self.framework.observe(self.backend_store_database.on.database_created, self._on_event)
         self.framework.observe(self.backend_store_database.on.endpoints_changed, self._on_event)
         self.framework.observe(
@@ -858,6 +926,7 @@ class MlflowCharm(CharmBase):
             backend_store_uri = self._get_backend_store_uri()
             auth_secrets = self._get_or_create_auth_secrets()
             encryption_passphrase = self._get_encryption_passphrase()
+            kek_version = self._get_kek_version()
         except ErrorWithStatus as error:
             self.logger.error("Failed to generate container configuration.")
             raise error
@@ -884,6 +953,9 @@ class MlflowCharm(CharmBase):
             # passphrase MLflow encrypts the API keys it stores with, instead of the default one
             # hardcoded upstream:
             "MLFLOW_CRYPTO_KEK_PASSPHRASE": encryption_passphrase,
+            # version of the key encryption key (KEK) that MLflow derives from the passphrase,
+            # recorded with each stored API key and increased on every passphrase rotation:
+            "MLFLOW_CRYPTO_KEK_VERSION": str(kek_version),
             # trusted user-ID header the custom authentication logic reads to map requests to users:
             "IDENTITY_HEADER_NAME": self.model.config["identity_header_name"],
             # identity aliases (JSON) read by the tracking server's custom authentication logic,
@@ -1033,6 +1105,254 @@ class MlflowCharm(CharmBase):
                 ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE.format(secret_id=secret_id),
                 BlockedStatus,
             )
+
+    def _get_peer_relation(self) -> Relation:
+        """Return the peer relation, whose application data stores the charm's internal state.
+
+        Raises:
+            ErrorWithStatus(..., Waiting) when the peer relation does not exist yet, as in the
+            first hooks of a deployment.
+        """
+        relation = self.model.get_relation(PEER_RELATION_NAME)
+        if not relation:
+            raise ErrorWithStatus(PEER_RELATION_MISSING_STATUS_MESSAGE, WaitingStatus)
+        return relation
+
+    def _get_stored_kek_version(self) -> Optional[int]:
+        """Return the KEK version stored in the peer relation's application data, if any.
+
+        Raises:
+            ErrorWithStatus(..., Waiting) when the peer relation does not exist yet.
+        """
+        version = self._get_peer_relation().data[self.app].get(KEK_VERSION_PEER_DATA_KEY)
+        return int(version) if version else None
+
+    def _get_kek_version(self) -> int:
+        """Return the version of the key encryption key (KEK) that MLflow uses.
+
+        The version is read from the peer relation's application data, defaulting to MLflow's own
+        default when not stored yet.
+
+        Raises:
+            ErrorWithStatus(..., Waiting) when the peer relation does not exist yet.
+        """
+        version = self._get_stored_kek_version()
+        return DEFAULT_KEK_VERSION if version is None else version
+
+    def _set_kek_version(self, version: int) -> None:
+        """Store the version of the KEK in the peer relation's application data.
+
+        Must only be called by the leader unit.
+
+        Raises:
+            ErrorWithStatus(..., Waiting) when the peer relation does not exist yet.
+        """
+        self._get_peer_relation().data[self.app][KEK_VERSION_PEER_DATA_KEY] = str(version)
+
+    def _rotate_encryption_passphrase(
+        self, current_passphrase: str, current_kek_version: int
+    ) -> None:
+        """Rotate the encryption passphrase to the latest revision of its secret.
+
+        Stops the tracking server, migrates the API keys stored by MLflow from the given current
+        passphrase and KEK version to the latest passphrase and the next KEK version, switches the
+        server's environment to them, and starts it again. If the migration fails, nothing is
+        changed and the server is started again as it was.
+
+        Args:
+            current_passphrase: The passphrase the stored API keys are encrypted with.
+            current_kek_version: The KEK version the stored API keys are encrypted with.
+
+        Raises:
+            ErrorWithStatus(..., Waiting) when the workload container or the peer relation are not
+            available yet, and ErrorWithStatus(..., Blocked) when the latest passphrase is not
+            available. In both cases, the tracking server is left untouched.
+            ErrorWithStatus(..., Blocked) when the migration fails.
+        """
+        if not self.container.can_connect():
+            raise ErrorWithStatus(f"Container {self._container_name} is not ready", WaitingStatus)
+
+        # getting everything the rotation needs before stopping the server, including the peer
+        # relation, which the new KEK version is stored in:
+        new_passphrase = self._get_encryption_passphrase(latest=True)
+        backend_store_uri = self._get_backend_store_uri()
+        self._get_peer_relation()
+
+        self.unit.status = MaintenanceStatus(ENCRYPTION_PASSPHRASE_ROTATION_STATUS_MESSAGE)
+        services = self.container.get_services()
+        if self._container_name in services and services[self._container_name].is_running():
+            self.container.stop(self._container_name)
+
+        try:
+            self._migrate_api_keys(
+                backend_store_uri, current_passphrase, current_kek_version, new_passphrase
+            )
+            self._switch_to_latest_encryption_passphrase(current_kek_version + 1)
+        finally:
+            # starting the server again, with the new environment if the API keys were migrated or
+            # with the current one otherwise, in which case the layer does not change, hence the
+            # explicit replan:
+            update_layer(
+                self._container_name, self.container, self._mlflow_server_layer, self.logger
+            )
+            self.container.replan()
+
+    def _migrate_api_keys(
+        self,
+        backend_store_uri: str,
+        current_passphrase: str,
+        current_kek_version: int,
+        new_passphrase: str,
+    ) -> None:
+        """Migrate the API keys stored by MLflow to a new passphrase and the next KEK version.
+
+        Runs `mlflow crypto rotate-kek` in the workload container, which migrates the API keys of
+        all workspaces in a single database transaction, so nothing changes if it fails. The
+        tracking server must be stopped first.
+
+        Command reference:
+            https://mlflow.org/docs/latest/genai/governance/ai-gateway/api-keys/key-rotation/
+
+        Raises:
+            ErrorWithStatus(..., Blocked) if the migration fails.
+        """
+        process = self.container.exec(
+            ["mlflow", "crypto", "rotate-kek", "--yes"],
+            environment={
+                "MLFLOW_BACKEND_STORE_URI": backend_store_uri,
+                "MLFLOW_CRYPTO_KEK_PASSPHRASE": current_passphrase,
+                "MLFLOW_CRYPTO_KEK_VERSION": str(current_kek_version),
+            },
+            # passing the new passphrase to the command's prompt, which asks for it twice, rather
+            # than to its `--new-passphrase` option, which would expose it in the process list:
+            stdin=f"{new_passphrase}\n{new_passphrase}\n",
+        )
+        try:
+            process.wait_output()
+        except ExecError as error:
+            # NOTE: the command's output is deliberately NOT logged, as it can embed the backend
+            # store URI (and thus database credentials):
+            self.logger.error(
+                ENCRYPTION_PASSPHRASE_ROTATION_FAILED_LOG_MESSAGE.format(exit_code=error.exit_code)
+            )
+            raise ErrorWithStatus(
+                ENCRYPTION_PASSPHRASE_ROTATION_FAILED_STATUS_MESSAGE, BlockedStatus
+            )
+
+    def _switch_to_latest_encryption_passphrase(self, kek_version: int) -> None:
+        """Switch to the latest passphrase in the secret and to the given KEK version.
+
+        The tracking server's environment is generated from them, so the server uses them once
+        its layer is updated.
+        """
+        secret_id = self.model.config[ENCRYPTION_PASSPHRASE_CONFIG_OPTION]
+        self.model.get_secret(id=secret_id).get_content(refresh=True)
+        self._set_kek_version(kek_version)
+
+    def _check_stored_api_keys(self, passphrases: dict[str, str]) -> StoredApiKeys:
+        """Return the KEK versions of the stored API keys and which passphrases decrypt them.
+
+        Runs a read-only script in the workload container, passing the passphrases via its
+        environment rather than its arguments, which would expose them in the process list.
+
+        Args:
+            passphrases: The passphrases to try, by name.
+
+        Returns:
+            The sorted KEK versions of the stored API keys, and the names of the given passphrases
+            that decrypt all of them (only when they all have the same KEK version).
+
+        Raises:
+            ErrorWithStatus(..., Waiting) when the check could not complete, e.g. as the database
+            is not reachable yet, so that it is retried.
+        """
+        process = self.container.exec(
+            ["python3", "-c", Path(ENCRYPTION_CHECK_SOURCE_PATH).read_text()],
+            environment={
+                "MLFLOW_BACKEND_STORE_URI": self._get_backend_store_uri(),
+                "PASSPHRASES": json.dumps(passphrases),
+            },
+        )
+        try:
+            stdout, _ = process.wait_output()
+        except ExecError as error:
+            self.logger.warning(
+                STORED_API_KEYS_CHECK_FAILED_LOG_MESSAGE.format(exit_code=error.exit_code)
+            )
+            raise ErrorWithStatus(STORED_API_KEYS_CHECK_FAILED_STATUS_MESSAGE, WaitingStatus)
+
+        # the result is printed on the last line, after any logs:
+        return json.loads(stdout.strip().splitlines()[-1])
+
+    def _reconcile_encryption_passphrase(self) -> None:
+        """Make the tracking server use the passphrase the stored API keys are encrypted with.
+
+        Does actual work in any of these 2 cases:
+        - the secret holds a new passphrase (e.g. after `juju update-secret`)
+        - no KEK version is stored yet, as the charm has never handled the passphrase for this
+          app: on a fresh deployment, after upgrading from a charm revision that did not manage
+          the passphrase, or when a new app is deployed on an existing database
+
+        In those cases, the charm does not trust its own records (the passphrase it tracks and the
+        KEK version it stored) to describe the API keys in the database, as they may not, e.g. if
+        the database was restored from a backup. Instead, it first checks which KEK version the
+        stored API keys have and which passphrase decrypts them, and then:
+        - if there are no stored API keys: stores the KEK version in use (MLflow's default one if
+          none is stored yet), and rotates to the new passphrase, if any, which migrates any API
+          key created meanwhile
+        - if the passphrase in use decrypts them: stores their KEK version, and rotates from it
+          to the new passphrase, if any
+        - if the new passphrase decrypts them: switches to it without rotating, as the API keys
+          already use it
+        - if MLflow's default passphrase decrypts them: blocks, leaving it to the user to migrate
+          them, by first setting the secret to MLflow's default passphrase and then updating it
+
+        Raises:
+            ErrorWithStatus(..., Blocked) when the stored API keys have several KEK versions, or
+            only MLflow's default passphrase decrypts them, or none of the passphrases does, in
+            which cases the tracking server is left untouched, besides the errors raised by the
+            check and the rotation.
+        """
+        current_passphrase = self._get_encryption_passphrase()
+        new_passphrase = self._get_encryption_passphrase(latest=True)
+        if new_passphrase == current_passphrase and self._get_stored_kek_version() is not None:
+            return
+
+        stored_api_keys = self._check_stored_api_keys(
+            {
+                "current": current_passphrase,
+                "new": new_passphrase,
+                "default": DEFAULT_KEK_PASSPHRASE,
+            }
+        )
+        versions = stored_api_keys["versions"]
+        decrypting = stored_api_keys["decrypting"]
+
+        # This should never occur under normal operation of the charm
+        if len(versions) > 1:
+            self.logger.error(
+                STORED_API_KEYS_SEVERAL_KEK_VERSIONS_LOG_MESSAGE.format(versions=versions)
+            )
+            raise ErrorWithStatus(
+                STORED_API_KEYS_SEVERAL_KEK_VERSIONS_STATUS_MESSAGE, BlockedStatus
+            )
+
+        if not versions or "current" in decrypting:
+            # without stored API keys, any KEK version works, so keeping the one in use:
+            kek_version = versions[0] if versions else self._get_kek_version()
+            # NOTE: rotating even without stored API keys, to migrate any created meanwhile:
+            if new_passphrase != current_passphrase:
+                self._rotate_encryption_passphrase(current_passphrase, kek_version)
+            else:
+                self._set_kek_version(kek_version)
+        elif "new" in decrypting:
+            self._switch_to_latest_encryption_passphrase(versions[0])
+        elif "default" in decrypting:
+            self.logger.error(STORED_API_KEYS_DEFAULT_PASSPHRASE_LOG_MESSAGE)
+            raise ErrorWithStatus(STORED_API_KEYS_DEFAULT_PASSPHRASE_STATUS_MESSAGE, BlockedStatus)
+        else:
+            self.logger.error(STORED_API_KEYS_UNDECRYPTABLE_LOG_MESSAGE)
+            raise ErrorWithStatus(STORED_API_KEYS_UNDECRYPTABLE_STATUS_MESSAGE, BlockedStatus)
 
     def _get_identity_aliases(self) -> dict[str, str]:
         """Return the validated flat ``{secondary-identity: primary-identity}`` alias map.
@@ -1475,6 +1795,8 @@ class MlflowCharm(CharmBase):
             # (re)rendering the required authentication configurations, including the custom
             # authentication module, into the workload:
             self._reconcile_auth_config()
+
+            self._reconcile_encryption_passphrase()
 
             update_layer(
                 self._container_name, self._container, self._mlflow_server_layer, self.logger
