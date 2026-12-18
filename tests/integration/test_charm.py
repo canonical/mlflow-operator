@@ -47,6 +47,7 @@ from lightkube.models.meta_v1 import ObjectMeta
 from lightkube.resources.core_v1 import Namespace
 from mlflow.artifacts import download_artifacts
 from mlflow.tracking import MlflowClient
+from mlflow.utils.crypto import DEFAULT_KEK_PASSPHRASE
 from pytest_operator.plugin import OpsTest
 from tenacity import Retrying, retry, retry_if_exception_type, stop_after_delay, wait_fixed
 
@@ -89,8 +90,15 @@ ENCRYPTION_PASSPHRASE_CONFIG_OPTION = "encryption-passphrase"
 MISSING_ENCRYPTION_PASSPHRASE_STATUS_MESSAGE = (
     f"Missing {ENCRYPTION_PASSPHRASE_CONFIG_OPTION} config"
 )
-# the passphrase in the secret:
+# the passphrases in the secret, before and after rotating it:
 ENCRYPTION_PASSPHRASE = token_urlsafe(32)
+ROTATED_ENCRYPTION_PASSPHRASE = token_urlsafe(32)
+# the charm's own read-only check of the API keys stored by MLflow, run in the tracking server's
+# container (whose Pebble service has the same name) to find out which passphrases decrypt them:
+ENCRYPTION_CHECK_SCRIPT = Path("./src/encryption_check.py").read_text()
+TRACKING_SERVER_CONTAINER_NAME = "mlflow-server"
+# an API key stored by MLflow, as for an LLM provider:
+TEST_API_KEY = "sk-test-0123456789abcdef"
 
 
 # A second istio-ingress-k8s instance used to verify multiple-ingress support.
@@ -215,6 +223,57 @@ def _tracking_server_waypoint_principal(namespace: str) -> str:
     # the waypoint's service account is `<model>-<beacon-app>-waypoint`:
     waypoint_service_account = f"{namespace}-{ISTIO_BEACON_K8S_APP}-waypoint"
     return f"cluster.local/ns/{namespace}/sa/{waypoint_service_account}"
+
+
+def _check_stored_api_keys(namespace: str, passphrases: dict[str, str]) -> dict:
+    """Return the KEK versions of the API keys stored by MLflow and which passphrases decrypt them.
+
+    Runs the charm's own check script in the tracking server's container, in the context of its
+    Pebble service, so that the script gets the server's environment (e.g. the database URI).
+    """
+    pod_name = get_pod_names(namespace, CHARM_NAME)[0]
+    result = subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            namespace,
+            "exec",
+            pod_name,
+            "-c",
+            TRACKING_SERVER_CONTAINER_NAME,
+            "--",
+            "/charm/bin/pebble",
+            "exec",
+            "--context",
+            TRACKING_SERVER_CONTAINER_NAME,
+            "--env",
+            f"PASSPHRASES={json.dumps(passphrases)}",
+            "--",
+            "python3",
+            "-c",
+            ENCRYPTION_CHECK_SCRIPT,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    # the result is printed on the last line, after any logs:
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def _store_api_key(tracking_server_url: str, name: str) -> None:
+    """Store an API key, as for an LLM provider, through the tracking server."""
+    response = requests.post(
+        f"{tracking_server_url}/api/3.0/mlflow/gateway/secrets/create",
+        json={
+            "secret_name": name,
+            "secret_value": {"api_key": TEST_API_KEY},
+            "provider": "openai",
+        },
+        # TODO: remove if authentication via IAM charms is implemented in integration tests:
+        headers={IDENTITY_HEADER_NAME: TEST_IDENTITY},
+    )
+    assert response.status_code == 200, response.text
 
 
 @pytest.fixture(scope="session")
@@ -367,6 +426,50 @@ class TestCharm:
         )
         assert unit.workload_status == "active"
         assert (await _get_application_status(ops_test)).status == "active"
+
+    @pytest.mark.abort_on_fail
+    async def test_rotation_keeps_stored_api_key_decryptable(self, ops_test: OpsTest):
+        """An API key stored through the tracking server is encrypted with the configured
+        passphrase and, once the secret is updated with a new one, is migrated to it, while the
+        restarted server stores new API keys with it."""
+        config = await ops_test.model.applications[CHARM_NAME].get_config()
+        tracking_server_port = config["mlflow_port"]["value"]
+
+        with _PortForward(ops_test.model_name, tracking_server_port) as tracking_server_url:
+            _store_api_key(tracking_server_url, "api-key-before-rotation")
+
+        # stored with the configured passphrase rather than MLflow's default one:
+        assert _check_stored_api_keys(
+            ops_test.model_name,
+            {"configured": ENCRYPTION_PASSPHRASE, "default": DEFAULT_KEK_PASSPHRASE},
+        ) == {"versions": [1], "decrypting": ["configured"]}
+
+        await ops_test.model.update_secret(
+            name=ENCRYPTION_PASSPHRASE_SECRET_NAME,
+            data_args=[f"{ENCRYPTION_PASSPHRASE_SECRET_KEY}={ROTATED_ENCRYPTION_PASSPHRASE}"],
+        )
+        await ops_test.model.wait_for_idle(
+            apps=[CHARM_NAME],
+            status="active",
+            raise_on_blocked=False,
+            raise_on_error=False,
+            timeout=600,
+            idle_period=60,
+        )
+
+        passphrases = {
+            "previous": ENCRYPTION_PASSPHRASE,
+            "rotated": ROTATED_ENCRYPTION_PASSPHRASE,
+        }
+        expected = {"versions": [2], "decrypting": ["rotated"]}
+
+        # Check the migrated key before a new key can satisfy the assertion on its own.
+        assert _check_stored_api_keys(ops_test.model_name, passphrases) == expected
+
+        with _PortForward(ops_test.model_name, tracking_server_port) as tracking_server_url:
+            _store_api_key(tracking_server_url, "api-key-after-rotation")
+
+        assert _check_stored_api_keys(ops_test.model_name, passphrases) == expected
 
     @pytest.mark.parametrize("container_name", list(CONTAINERS_SECURITY_CONTEXT_MAP.keys()))
     async def test_container_security_context(

@@ -55,6 +55,7 @@ ON_EVENT_STEPS = [
     "_check_service_mesh_configured",
     "_ensure_bucket_exists",
     "_reconcile_auth_config",
+    "_reconcile_encryption_passphrase",
     "_generate_environment",  # Called when accessing self._mlflow_server_layer
     "_get_artifact_store_data",
     "_reconcile_s3_ca_bundle",
@@ -123,6 +124,7 @@ AUTH_SECRETS = {
     "admin_password": EXPECTED_ADMIN_PASSWORD,
 }
 EXPECTED_ENCRYPTION_PASSPHRASE = "test-encryption-passphrase"
+EXPECTED_KEK_VERSION = 2
 EXPECTED_COMMON_ENVIRONMENT = {
     "AWS_ACCESS_KEY_ID": OBJECT_STORAGE_DATA_NORMALIZED["access_key"],
     "AWS_SECRET_ACCESS_KEY": OBJECT_STORAGE_DATA_NORMALIZED["secret_key"],
@@ -131,6 +133,7 @@ EXPECTED_COMMON_ENVIRONMENT = {
     "MLFLOW_AUTH_CONFIG_PATH": "/var/lib/pebble/default/auth/basic_auth.ini",
     "MLFLOW_BACKEND_STORE_URI": "postgresql://username:lorem-ipsum@host:port/mlflow",
     "MLFLOW_CRYPTO_KEK_PASSPHRASE": EXPECTED_ENCRYPTION_PASSPHRASE,
+    "MLFLOW_CRYPTO_KEK_VERSION": str(EXPECTED_KEK_VERSION),
     "MLFLOW_ENABLE_WORKSPACES": "true",
     "MLFLOW_EXPOSE_PROMETHEUS": EXPECTED_SERVER_METRICS_PATH,
     "MLFLOW_FLASK_SERVER_SECRET_KEY": EXPECTED_FLASK_SECRET_KEY,
@@ -508,9 +511,10 @@ class TestCharm:
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
     @patch(
-        "charm.MlflowCharm._get_encryption_passphrase",
+        "charm.MlflowCharm._get_encryption_passphrase_in_use",
         lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
     )
+    @patch("charm.MlflowCharm._get_kek_version", lambda *args, **kw: EXPECTED_KEK_VERSION)
     @patch("charm.MlflowCharm._get_artifact_store_data")
     @pytest.mark.parametrize(
         "serve_artifacts, tls_ca_chain, region, expected_environment",
@@ -571,9 +575,10 @@ class TestCharm:
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
     @patch(
-        "charm.MlflowCharm._get_encryption_passphrase",
+        "charm.MlflowCharm._get_encryption_passphrase_in_use",
         lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
     )
+    @patch("charm.MlflowCharm._get_kek_version", lambda *args, **kw: EXPECTED_KEK_VERSION)
     @patch("charm.MlflowCharm._get_artifact_store_data")
     @pytest.mark.parametrize(
         "serve_artifacts, tls_ca_chain, expected_base_environment",
@@ -685,9 +690,10 @@ class TestCharm:
     )
     @patch("charm.MlflowCharm._get_or_create_auth_secrets", lambda *args, **kw: AUTH_SECRETS)
     @patch(
-        "charm.MlflowCharm._get_encryption_passphrase",
+        "charm.MlflowCharm._get_encryption_passphrase_in_use",
         lambda *args, **kw: EXPECTED_ENCRYPTION_PASSPHRASE,
     )
+    @patch("charm.MlflowCharm._get_kek_version", lambda *args, **kw: EXPECTED_KEK_VERSION)
     @patch("charm.MlflowCharm._get_artifact_store_data")
     def test_generate_environment_includes_identity_aliases(
         self, mock_get_artifact_store_data, harness: Harness
