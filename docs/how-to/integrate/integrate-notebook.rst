@@ -33,7 +33,7 @@ is exposed on NodePort ``31380``. MinIO listens on port ``9000`` inside the
 cluster.
 
 On the machine running MicroK8s, forward the MinIO service to port ``9000`` on
-the machine's local interface. Keep the command running while using the
+the machine's local interface. Keep the command running while using your
 notebook:
 
 .. code-block:: bash
