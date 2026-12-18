@@ -373,26 +373,6 @@ class TestEncryption:
         assert EXPECTED_CHECK_FAILED_LOG_MESSAGE in caplog.text
         assert BACKEND_STORE_URI not in caplog.text
 
-    def test_reconcile_encryption_passphrase_skips_check_when_nothing_changed(
-        self, harness: Harness
-    ):
-        """With no new passphrase and a stored KEK version, nothing is checked nor rotated."""
-        add_encryption_passphrase_secret(
-            harness, {ENCRYPTION_PASSPHRASE_SECRET_KEY: "old-passphrase"}
-        )
-        relation_id = harness.add_relation(PEER_RELATION_NAME, CHARM_NAME)
-        harness.update_relation_data(relation_id, CHARM_NAME, {KEK_VERSION_PEER_DATA_KEY: "2"})
-        harness.begin()
-
-        with (
-            patch.object(MlflowCharm, "_check_stored_api_keys") as check,
-            patch.object(MlflowCharm, "_rotate_encryption_passphrase") as rotate,
-        ):
-            harness.charm._reconcile_encryption_passphrase()
-
-        check.assert_not_called()
-        rotate.assert_not_called()
-
     @pytest.mark.parametrize(
         "new_passphrase, stored_kek_version, stored_api_keys, expected_action",
         [

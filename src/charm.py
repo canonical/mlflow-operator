@@ -179,9 +179,9 @@ ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_STATUS_MESSAGE = (
 )
 ENCRYPTION_PASSPHRASE_SECRET_UNREADABLE_LOG_MESSAGE = "Failed to read secret {secret_id}: {error}"
 
-# peer relation whose application data stores the charm's internal state, and the key under which
-# it stores the version of the key encryption key (KEK) that MLflow derives from the passphrase:
+# peer relation whose application data stores the charm's internal state
 PEER_RELATION_NAME = "mlflow-peers"
+# key for where the version of hte key encryption key (KEK) is stored
 KEK_VERSION_PEER_DATA_KEY = "kek-version"
 PEER_RELATION_MISSING_STATUS_MESSAGE = f"Waiting for {PEER_RELATION_NAME} relation"
 # KEK version that MLflow uses when MLFLOW_CRYPTO_KEK_VERSION is not set, as per:
@@ -190,12 +190,12 @@ DEFAULT_KEK_VERSION = 1
 # passphrase that MLflow uses when MLFLOW_CRYPTO_KEK_PASSPHRASE is not set, as per:
 # https://github.com/mlflow/mlflow/blob/v3.15.1/mlflow/utils/crypto.py#L30
 DEFAULT_KEK_PASSPHRASE = "mlflow-default-kek-passphrase-for-development-only"
+
 # read-only check run in the tracking server's container to find the KEK versions of the API keys
 # stored by MLflow and which passphrases decrypt them:
 ENCRYPTION_CHECK_SOURCE_PATH = "src/encryption_check.py"
 
-# messages for the rotation of the passphrase and the check of the stored API keys, to fill in
-# with `str.format` where they have placeholders:
+# Status and log messages for the rotation of the passphrase
 ENCRYPTION_PASSPHRASE_ROTATION_STATUS_MESSAGE = (
     "Rotating the encryption passphrase, the tracking server is stopped"
 )
@@ -1208,7 +1208,7 @@ class MlflowCharm(CharmBase):
 
         Runs `mlflow crypto rotate-kek` in the workload container, which migrates the API keys of
         all workspaces in a single database transaction, so nothing changes if it fails. The
-        tracking server must not be running meanwhile.
+        tracking server must not be stopped first.
 
         Command reference:
             https://mlflow.org/docs/latest/genai/governance/ai-gateway/api-keys/key-rotation/
