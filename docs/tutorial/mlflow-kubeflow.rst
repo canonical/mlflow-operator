@@ -141,7 +141,7 @@ Integrate MLflow with Notebooks
 
 In this section, you are going to create a Kubeflow Notebook server and connect it to MLflow. 
 
-1. Start by navigating to the MLflow dashboard at ``http://10.64.140.43.nip.io/``. 
+1. Start by accessing the Kubeflow dashboard at ``http://10.64.140.43.nip.io/``. 
 Use the username and password you configured in the :ref:`kubeflow-section` section.
 
 2. Click on ``Start setup`` to setup the Kubeflow user for the first time and Select ``Finish`` to finish the process.
