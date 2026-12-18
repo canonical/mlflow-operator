@@ -457,15 +457,19 @@ class TestCharm:
             idle_period=60,
         )
 
+        passphrases = {
+            "previous": ENCRYPTION_PASSPHRASE,
+            "rotated": ROTATED_ENCRYPTION_PASSPHRASE,
+        }
+        expected = {"versions": [2], "decrypting": ["rotated"]}
+
+        # Check the migrated key before a new key can satisfy the assertion on its own.
+        assert _check_stored_api_keys(ops_test.model_name, passphrases) == expected
+
         with _PortForward(ops_test.model_name, tracking_server_port) as tracking_server_url:
             _store_api_key(tracking_server_url, "api-key-after-rotation")
 
-        # the API key stored before was migrated to the new passphrase, at the next KEK version,
-        # which the restarted server also stores new API keys with:
-        assert _check_stored_api_keys(
-            ops_test.model_name,
-            {"previous": ENCRYPTION_PASSPHRASE, "rotated": ROTATED_ENCRYPTION_PASSPHRASE},
-        ) == {"versions": [2], "decrypting": ["rotated"]}
+        assert _check_stored_api_keys(ops_test.model_name, passphrases) == expected
 
     @pytest.mark.parametrize("container_name", list(CONTAINERS_SECURITY_CONTEXT_MAP.keys()))
     async def test_container_security_context(
