@@ -100,19 +100,22 @@ Run the following command to add a model named ``kubeflow``:
 
 .. note:: The model name here can be anything. In this tutorial, ``kubeflow`` is being used because you may want to deploy MLflow along with Kubeflow, and in that case, the model name must be ``kubeflow``.
 
+.. _deploy-charmed-mlflow:
+
 Deploy MLflow
 --------------
 
-MicroK8s uses ``inotify`` to interact with the file system. 
-This may lead to situations where large MicroK8s deployments exceed the default ``inotify`` limits. 
-To increase the limits, run the following commands:
+MicroK8s inotify configuration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Large MicroK8s deployments may exceed the default ``inotify`` limits. If a deployment does, increase the limits with:
 
 .. code-block:: bash
 
    sudo sysctl fs.inotify.max_user_instances=1280
    sudo sysctl fs.inotify.max_user_watches=655360
 
-If you want these commands to persist across machine restarts, add these lines to ``/etc/sysctl.conf``:
+To keep these settings after a restart, add these lines to ``/etc/sysctl.conf``:
 
 .. code-block:: bash
                 
@@ -120,7 +123,12 @@ If you want these commands to persist across machine restarts, add these lines t
     fs.inotify.max_user_watches=655360
    
 
-Deploy now the MLflow bundle as follows:
+.. _mlflow-bundle-deployment:
+
+MLflow bundle deployment
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Run this ``juju deploy`` command:
 
 .. code-block:: bash
 

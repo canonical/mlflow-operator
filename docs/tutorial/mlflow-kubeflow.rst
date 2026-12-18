@@ -77,6 +77,8 @@ Set credentials for your Kubeflow deployment:
    juju config dex-auth static-username=admin
    juju config dex-auth static-password=admin
   
+.. _integrate-mlflow-resource-dispatcher:
+
 Deploy Resource dispatcher
 --------------------------
 
@@ -105,6 +107,8 @@ To deploy sorted MLflow models using KServe, create the required relations as fo
    juju integrate kserve-controller:service-accounts resource-dispatcher:service-accounts
    juju integrate kserve-controller:secrets resource-dispatcher:secrets
 
+.. _integrate-mlflow-kubeflow-dashboard:
+
 Integrate MLflow with Kubeflow dashboard
 ----------------------------------------
 
@@ -130,18 +134,22 @@ Now you should see the MLflow tab in the left-hand sidebar of your Kubeflow dash
       microk8s kubectl -n kubeflow get svc istio-ingressgateway-workload -o jsonpath='{.status.loadBalancer.ingress[0].ip}'
 
 
+.. _integrate-mlflow-kubeflow-notebooks:
+
 Integrate MLflow with Notebooks
 -------------------------------
 
 In this section, you are going to create a Kubeflow Notebook server and connect it to MLflow. 
 
-1. Start by navigating to the MLflow dashboard at ``http://10.64.140.43.nip.io/``. 
-Use the username and password you configured in the :ref:`kubeflow-section` section.
+1. Start by accessing the Kubeflow dashboard at ``http://10.64.140.43.nip.io/``.
+   Sign in with the username and password you configured in the
+   :ref:`kubeflow-section`.
 
-2. Click on ``Start setup`` to setup the Kubeflow user for the first time and Select ``Finish`` to finish the process.
+2. Select ``Start setup``, then ``Finish`` to complete the initial Kubeflow
+   user setup.
 
-3. Now go back to the dashboard. From the left panel, choose ``Notebooks``. 
-Select ``+New Notebook``.
+3. After setup finishes, Kubeflow redirects you to its dashboard. From the left
+   sidebar, select ``Notebooks``, then ``+New Notebook``.
 
 At this point, name the Notebook and choose the desired image and resource limits. 
 For example, you can use the following details:
@@ -155,6 +163,11 @@ Scroll down to ``Data Volumes -> Advanced options`` and from the ``Configuration
 * Allow access to Kubeflow pipelines.
 * Allow access to MinIO.
 * Allow access to MLflow.
+
+The MinIO configuration provides ``AWS_ACCESS_KEY_ID`` and
+``AWS_SECRET_ACCESS_KEY``. The MLflow configuration provides
+``MLFLOW_TRACKING_URI`` and ``MLFLOW_S3_ENDPOINT_URL``. These values are
+injected into the notebook environment by the selected PodDefaults.
 
 Click on ``Launch`` to launch the Notebook server.
 
@@ -171,7 +184,8 @@ To ensure that MLflow is accessible, create a new notebook and add a cell with t
    !printenv | grep MLFLOW
 
 Run the cell. 
-This will print out ``MLFLOW_S3_ENDPOINT_URL`` and ``MLFLOW_TRACKING_URI`` variables, confirming MLflow is connected.
+This prints the ``MLFLOW_S3_ENDPOINT_URL`` and ``MLFLOW_TRACKING_URI`` variables
+when they are configured. It does not verify connectivity.
 
 Run MLflow examples
 -------------------
